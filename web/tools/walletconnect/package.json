@@ -1,0 +1,9 @@
+{
+  "name": "fort-wallet-walletconnect-bundle",
+  "private": true,
+  "description": "Builds public/js/walletconnect.js. Not installed on the server: npm install && npm run build, only to update the library.",
+  "scripts": { "build": "esbuild entry.js --bundle --minify --format=iife --global-name=FWWC --platform=browser --define:global=globalThis --legal-comments=eof --outfile=../../public/js/walletconnect.js && cp node_modules/@reown/walletkit/LICENSE.md ../../public/walletconnect-license.txt" },
+  "dependencies": { "@reown/walletkit": "1.7.0", "@walletconnect/core": "2.26.2", "@walletconnect/utils": "2.26.2", "jsqr": "1.4.0" },
+  "devDependencies": { "esbuild": "0.28.2" },
+  "overrides": { "es-toolkit": ">=1.53.1" }
+}

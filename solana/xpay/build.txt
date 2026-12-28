@@ -1,0 +1,4 @@
+source: f5fbfc777222d4cdbb1f572b2dbd608901ef20c554fe5dddfdff76c2527ae84f
+program: a5def16911ad80b2c84f3f906580d243f9e46b775006012e05f785d744c0f614
+bytes: 28640
+tools: cargo-build-sbf 4.5.0 Default platform-tools: v1.57 Default Rust: 1.95.0

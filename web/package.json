@@ -1,0 +1,39 @@
+{
+  "name": "fortwallet-web",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Fort Wallet website and account app. Keys are created and encrypted in the user's browser; the server never sees them.",
+  "main": "server.js",
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "start": "node server.js",
+    "vendor": "node -e \"const f=require('fs');f.mkdirSync('public/vendor',{recursive:true});f.copyFileSync('node_modules/ethers/dist/ethers.umd.min.js','public/vendor/ethers.umd.min.js');f.copyFileSync('node_modules/qrcode-generator/dist/qrcode.js','public/vendor/qrcode.js')\"",
+    "test": "node --test test/anubis.test.js test/api.test.js test/asks.test.js test/bitcoin.test.js test/btc.test.js test/dex.test.js test/features.test.js test/find.test.js test/guard.test.js test/holdings.test.js test/logos.test.js test/movers.test.js test/moves.test.js test/networks.test.js test/origins.test.js test/rpc.test.js test/scripts.test.js test/setcode.test.js test/solana.test.js test/stocks.test.js test/tokenprice.test.js test/trade.test.js test/twofactor.test.js test/wallets.test.js test/xpay.test.js test/xpay_sol_contract.test.js",
+    "test:chain": "node --test --test-force-exit test/gasless.test.js && node --test --test-force-exit test/pockets.test.js",
+    "check:site": "node tools/check-site.js",
+    "build:sol": "esbuild shared/solana.js --bundle --minify --format=iife --global-name=FWSol --platform=browser --outfile=public/js/solana-lite.js --legal-comments=inline",
+    "build:btc": "esbuild shared/bitcoin.js --bundle --minify --format=iife --global-name=FWBtc --platform=browser --outfile=public/js/bitcoin-lite.js --legal-comments=inline",
+    "build:walletconnect": "cd tools/walletconnect && npm ci && npm run build"
+  },
+  "dependencies": {
+    "@noble/curves": "1.8.1",
+    "@noble/hashes": "1.7.1",
+    "@scure/base": "1.2.4",
+    "ethers": "6.13.5",
+    "express": "4.22.3",
+    "qrcode-generator": "2.0.4"
+  },
+  "devDependencies": {
+    "@scure/btc-signer": "1.7.0",
+    "@solana/web3.js": "1.98.0",
+    "ed25519-hd-key": "1.3.0",
+    "esbuild": "0.24.2",
+    "litesvm": "1.6.5"
+  },
+  "overrides": {
+    "ws": ">=8.22.3 <9"
+  },
+  "license": "AGPL-3.0-only"
+}

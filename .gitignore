@@ -1,0 +1,22 @@
+node_modules/
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.log
+.DS_Store
+Thumbs.db
+
+# accounts of your own copy of the site
+web/data/
+# libraries put there by npm run vendor and npm run build:walletconnect
+web/public/vendor/
+web/public/js/walletconnect.js
+
+evm/lib/
+evm/out/
+evm/cache/
+evm/broadcast/
+solana/xpay/target/
+extension/dist/

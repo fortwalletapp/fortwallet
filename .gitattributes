@@ -1,0 +1,8 @@
+# the same line ends everywhere: npm run check:site and the fingerprints of the contracts depend on them
+* text=auto eol=lf
+*.png binary
+*.gz binary
+*.so binary
+# built from web/shared
+web/public/js/bitcoin-lite.js linguist-generated
+web/public/js/solana-lite.js linguist-generated

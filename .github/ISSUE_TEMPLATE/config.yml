@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: A security problem
+    url: https://www.fortwallet.app/security
+    about: Never here. Open the "Security and quality" tab of this repository and press "Report a vulnerability", or write to fortwalletapp@gmail.com.

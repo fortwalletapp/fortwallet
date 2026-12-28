@@ -1,0 +1,205 @@
+{
+ "_about": "Payments by post: the tokens of each network and the caps written in the contract (evm/src/FortXPay.sol, and solana/xpay for \"solana\"). About $200 per payment, $50 for a claim paid at once, $500 a day released at once by the server's key, per token and network, at the prices of 25 Dec 2026. Read by web/lib/xpay. Changing a cap here changes nothing on a network: the contract has its own.",
+ "1": {
+  "name": "Ethereum",
+  "tokens": [
+   {
+    "symbol": "ETH",
+    "address": "0x0000000000000000000000000000000000000000",
+    "decimals": 18,
+    "least": "100000000000000",
+    "each": "120000000000000000",
+    "instant": "30000000000000000",
+    "daily": "300000000000000000"
+   },
+   {
+    "symbol": "USDC",
+    "address": "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48",
+    "decimals": 6,
+    "least": "100000",
+    "each": "200000000",
+    "instant": "50000000",
+    "daily": "500000000"
+   }
+  ]
+ },
+ "8453": {
+  "name": "Base",
+  "tokens": [
+   {
+    "symbol": "ETH",
+    "address": "0x0000000000000000000000000000000000000000",
+    "decimals": 18,
+    "least": "100000000000000",
+    "each": "120000000000000000",
+    "instant": "30000000000000000",
+    "daily": "300000000000000000"
+   },
+   {
+    "symbol": "USDC",
+    "address": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+    "decimals": 6,
+    "least": "100000",
+    "each": "200000000",
+    "instant": "50000000",
+    "daily": "500000000"
+   }
+  ]
+ },
+ "42161": {
+  "name": "Arbitrum",
+  "tokens": [
+   {
+    "symbol": "ETH",
+    "address": "0x0000000000000000000000000000000000000000",
+    "decimals": 18,
+    "least": "100000000000000",
+    "each": "120000000000000000",
+    "instant": "30000000000000000",
+    "daily": "300000000000000000"
+   },
+   {
+    "symbol": "USDC",
+    "address": "0xaf88d065e77c8cC2239327C5EDb3A432268e5831",
+    "decimals": 6,
+    "least": "100000",
+    "each": "200000000",
+    "instant": "50000000",
+    "daily": "500000000"
+   }
+  ]
+ },
+ "10": {
+  "name": "OP Mainnet",
+  "tokens": [
+   {
+    "symbol": "ETH",
+    "address": "0x0000000000000000000000000000000000000000",
+    "decimals": 18,
+    "least": "100000000000000",
+    "each": "120000000000000000",
+    "instant": "30000000000000000",
+    "daily": "300000000000000000"
+   },
+   {
+    "symbol": "USDC",
+    "address": "0x0b2C639c533813f4Aa9D7837CAf62653d097Ff85",
+    "decimals": 6,
+    "least": "100000",
+    "each": "200000000",
+    "instant": "50000000",
+    "daily": "500000000"
+   }
+  ]
+ },
+ "137": {
+  "name": "Polygon",
+  "tokens": [
+   {
+    "symbol": "POL",
+    "address": "0x0000000000000000000000000000000000000000",
+    "decimals": 18,
+    "least": "2000000000000000000",
+    "each": "3500000000000000000000",
+    "instant": "900000000000000000000",
+    "daily": "9000000000000000000000"
+   },
+   {
+    "symbol": "USDC",
+    "address": "0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359",
+    "decimals": 6,
+    "least": "100000",
+    "each": "200000000",
+    "instant": "50000000",
+    "daily": "500000000"
+   }
+  ]
+ },
+ "56": {
+  "name": "BNB Chain",
+  "tokens": [
+   {
+    "symbol": "BNB",
+    "address": "0x0000000000000000000000000000000000000000",
+    "decimals": 18,
+    "least": "300000000000000",
+    "each": "400000000000000000",
+    "instant": "100000000000000000",
+    "daily": "1000000000000000000"
+   },
+   {
+    "symbol": "USDT",
+    "address": "0x55d398326f99059fF775485246999027B3197955",
+    "decimals": 18,
+    "least": "100000000000000000",
+    "each": "200000000000000000000",
+    "instant": "50000000000000000000",
+    "daily": "500000000000000000000"
+   },
+   {
+    "symbol": "USDC",
+    "address": "0x8AC76a51cc950d9822D68b83fE1Ad97B32Cd580d",
+    "decimals": 18,
+    "least": "100000000000000000",
+    "each": "200000000000000000000",
+    "instant": "50000000000000000000",
+    "daily": "500000000000000000000"
+   }
+  ]
+ },
+ "4663": {
+  "name": "Robinhood Chain",
+  "tokens": [
+   {
+    "symbol": "ETH",
+    "address": "0x0000000000000000000000000000000000000000",
+    "decimals": 18,
+    "least": "100000000000000",
+    "each": "120000000000000000",
+    "instant": "30000000000000000",
+    "daily": "300000000000000000"
+   },
+   {
+    "symbol": "USDG",
+    "address": "0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168",
+    "decimals": 6,
+    "least": "100000",
+    "each": "200000000",
+    "instant": "50000000",
+    "daily": "500000000"
+   }
+  ]
+ },
+ "solana": {
+  "name": "Solana",
+  "tokens": [
+   {
+    "symbol": "SOL",
+    "address": "native",
+    "decimals": 9,
+    "least": "2000000",
+    "each": "3200000000",
+    "instant": "800000000",
+    "daily": "8000000000"
+   },
+   {
+    "symbol": "USDC",
+    "address": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+    "decimals": 6,
+    "least": "100000",
+    "each": "200000000",
+    "instant": "50000000",
+    "daily": "500000000"
+   },
+   {
+    "symbol": "USDT",
+    "address": "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB",
+    "decimals": 6,
+    "least": "100000",
+    "each": "200000000",
+    "instant": "50000000",
+    "daily": "500000000"
+   }
+  ]
+ }
+}

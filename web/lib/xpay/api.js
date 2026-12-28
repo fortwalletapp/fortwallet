@@ -1,0 +1,149 @@
+'use strict';
+// The few calls Fort Wallet makes to X (documentation: docs.x.com, read on 25 Dec 2026). OAuth 2.0 only: OAuth 1.0a is closed to new apps.
+//   - linking someone's account: read only (users.read, tweet.read). Their number and name are read once, then the permission is
+//     given back to X at once: Fort Wallet keeps no access to anybody's account.
+//   - our own account (@fortwalletapp): reads the posts that mention it, and answers them.
+// Prices of that day: a mention $0.001 (the app must belong to the same account), an answer $0.010, a user looked up $0.010, another post $0.005.
+const crypto = require('node:crypto');
+const LINK_SCOPES = 'users.read tweet.read';
+const BOT_SCOPES = 'users.read tweet.read tweet.write offline.access';
+const FIELDS = 'author_id,created_at,entities,edit_history_tweet_ids,in_reply_to_user_id,referenced_tweets,lang';
+const isId = (s) => typeof s === 'string' && /^[1-9]\d{0,18}$/.test(s) && BigInt(s) < 1n << 63n;
+const isHandle = (s) => typeof s === 'string' && /^[A-Za-z0-9_]{1,15}$/.test(s);
+
+function makeX({
+  clientId = '',
+  clientSecret = '',
+  api = 'https://api.x.com',
+  site = 'https://x.com',
+  fetchImpl = fetch,
+  now = () => Date.now(),
+} = {}) {
+  const ready = () => clientId.length > 5 && clientSecret.length > 5;
+  const basic = () => `Basic ${Buffer.from(`${encodeURIComponent(clientId)}:${encodeURIComponent(clientSecret)}`).toString('base64')}`;
+  async function call(method, path, { token, form, json, query, ms = 12_000 } = {}) {
+    const u = new URL(api + path);
+    for (const [k, v] of Object.entries(query || {})) if (v !== undefined && v !== null && v !== '') u.searchParams.set(k, v);
+    let r;
+    let text = '';
+    try {
+      r = await fetchImpl(u.href, {
+        method,
+        redirect: 'error',
+        signal: AbortSignal.timeout(ms),
+        headers: {
+          Accept: 'application/json',
+          Authorization: token ? `Bearer ${token}` : basic(),
+          ...(form ? { 'Content-Type': 'application/x-www-form-urlencoded' } : json ? { 'Content-Type': 'application/json' } : {}),
+        },
+        body: form ? new URLSearchParams(form).toString() : json ? JSON.stringify(json) : undefined,
+      });
+      text = await r.text();
+    } catch {
+      throw Object.assign(new Error('X did not answer.'), { lost: true });
+    }
+    let j = null;
+    try {
+      j = JSON.parse(text);
+    } catch {
+      /* not JSON */
+    }
+    if (r.ok) return j || {};
+    const e = new Error(
+      String((j && (j.detail || j.error_description || j.title || j.error)) || `X answered ${r.status}`)
+        .replace(/[\u0000-\u001f<>]/g, ' ')
+        .slice(0, 200)
+    );
+    e.status = r.status;
+    e.kind = String((j && (j.error || j.type)) || '').slice(0, 80);
+    if (r.status === 429) e.until = Number(r.headers.get('x-rate-limit-reset')) * 1000 || now() + 60_000;
+    throw e;
+  }
+  const tokens = (j) => {
+    if (!j || typeof j.access_token !== 'string') throw new Error('X gave no access.');
+    return {
+      access: j.access_token,
+      refresh: typeof j.refresh_token === 'string' ? j.refresh_token : null,
+      exp: now() + (Number(j.expires_in) || 7200) * 1000,
+      scope: String(j.scope || ''),
+    };
+  };
+  const user = (d) => {
+    if (!d || !isId(String(d.id)) || !isHandle(d.username)) throw new Error('X gave an unexpected answer.');
+    return { id: String(d.id), handle: d.username };
+  };
+  return {
+    ready,
+    /** The address to send someone to, and the secret (verifier) to keep until they come back. */
+    door({ redirect, bot = false }) {
+      const state = crypto.randomBytes(32).toString('base64url');
+      const verifier = crypto.randomBytes(48).toString('base64url');
+      const u = new URL(`${site}/i/oauth2/authorize`);
+      for (const [k, v] of Object.entries({
+        response_type: 'code',
+        client_id: clientId,
+        redirect_uri: redirect,
+        scope: bot ? BOT_SCOPES : LINK_SCOPES,
+        state,
+        code_challenge: crypto.createHash('sha256').update(verifier).digest('base64url'),
+        code_challenge_method: 'S256',
+      }))
+        u.searchParams.set(k, v);
+      return { url: u.href.replace(/\+/g, '%20'), state, verifier };
+    },
+    exchange: async (code, verifier, redirect) =>
+      tokens(
+        await call('POST', '/2/oauth2/token', {
+          form: { grant_type: 'authorization_code', code, redirect_uri: redirect, code_verifier: verifier },
+        })
+      ),
+    refresh: async (refresh) =>
+      tokens(await call('POST', '/2/oauth2/token', { form: { grant_type: 'refresh_token', refresh_token: refresh } })),
+    revoke: async (token) => call('POST', '/2/oauth2/revoke', { form: { token, token_type_hint: 'access_token' } }),
+    me: async (token) => user((await call('GET', '/2/users/me', { token })).data),
+    byName: async (token, handle) =>
+      isHandle(handle)
+        ? user((await call('GET', `/2/users/by/username/${handle}`, { token })).data)
+        : Promise.reject(new Error('Not a handle.')),
+    /** Posts that mention our account, newest first; `next` when there are more. */
+    async mentions(token, id, { since, start, page } = {}) {
+      const j = await call('GET', `/2/users/${id}/mentions`, {
+        token,
+        query: { max_results: 100, 'tweet.fields': FIELDS, since_id: since, start_time: since ? undefined : start, pagination_token: page },
+      });
+      return {
+        posts: (Array.isArray(j.data) ? j.data : []).filter(
+          (p) => p && isId(String(p.id)) && isId(String(p.author_id)) && typeof p.text === 'string'
+        ),
+        next: (j.meta || {}).next_token || null,
+      };
+    },
+    /** One post ($0.005): only read to know whether a mention was typed or added by X, before a payment without confirmation. */
+    post: async (token, id) =>
+      isId(id) ? (await call('GET', `/2/tweets/${id}`, { token, query: { 'tweet.fields': 'author_id,entities' } })).data || null : null,
+    /** Answers a post. X calls everyone named in it unless told not to: `spare` are the numbers of those who did not ask us anything. */
+    async answer(token, to, text, spare = []) {
+      const send = async (out) => {
+        const d = (
+          await call('POST', '/2/tweets', {
+            token,
+            json: { text, reply: { in_reply_to_tweet_id: to, ...(out.length ? { exclude_reply_user_ids: out } : {}) } },
+          })
+        ).data;
+        return d && isId(String(d.id)) ? String(d.id) : null;
+      };
+      const out = [...new Set(spare.map(String))].filter(isId);
+      try {
+        return await send(out);
+      } catch (e) {
+        if (!out.length || e.status !== 400) throw e;
+        return send([]);
+      } // refused because of the list: nothing was posted. The text itself calls nobody
+    },
+  };
+}
+// post numbers contain their time: used to look a little further back than the last post read (X can deliver them out of order)
+const EPOCH = 1288834974657n;
+const idAt = (ms) => String((BigInt(Math.max(Math.floor(ms), Number(EPOCH))) - EPOCH) << 22n);
+const timeOf = (id) => Number((BigInt(id) >> 22n) + EPOCH);
+module.exports = { makeX, isId, isHandle, idAt, timeOf, LINK_SCOPES, BOT_SCOPES };

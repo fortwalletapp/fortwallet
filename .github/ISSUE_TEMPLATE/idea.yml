@@ -1,0 +1,21 @@
+name: An idea
+description: Something that would make the wallet simpler, clearer or safer
+labels: [idea]
+body:
+  - type: textarea
+    id: need
+    attributes:
+      label: What would you like to do, and what is in the way today?
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: How do you imagine it?
+      description: Everything here is public. Never write recovery words, a private key or a password.
+  - type: checkboxes
+    id: help
+    attributes:
+      label: Would you like to work on it?
+      options:
+        - label: Yes, I can propose the code

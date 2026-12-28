@@ -1,0 +1,22 @@
+[package]
+name = "fortpocket"
+version = "1.0.0"
+edition = "2021"
+description = "Fort Wallet: shared pockets, the Solana side. Same rules as evm/src/FortPocket.sol."
+license = "MIT"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+pinocchio = { version = "=0.12.0", default-features = false, features = ["copy", "cpi"] }
+
+[profile.release]
+overflow-checks = true
+lto = "fat"
+codegen-units = 1
+opt-level = "z"
+panic = "abort"
+
+[workspace]

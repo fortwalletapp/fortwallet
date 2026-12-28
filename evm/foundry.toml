@@ -1,0 +1,12 @@
+[profile.default]
+src = "src"
+test = "test"
+libs = ["lib"]
+solc_version = "0.8.38"
+optimizer = true
+optimizer_runs = 50 # audit I-11: 50 instead of 200 gives ~300 bytes of room under the size limit
+# via_ir: the fixed vault no longer fits under 24,576 bytes with the legacy pipeline (audit I-1).
+via_ir = true
+# Pinned so every Foundry version builds the same bytecode, with opcodes all our networks support
+# (Ethereum, Base, Arbitrum, OP, Polygon, Robinhood Chain). Newer Foundry versions default to newer EVMs.
+evm_version = "cancun"

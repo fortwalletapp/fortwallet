@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Fort Wallet</title>
+<link rel="stylesheet" href="style.css">
+<script src="lang.js"></script>
+<script src="i18n.js"></script>
+</head>
+<body class="panel">
+<header class="pbar">
+  <img src="img/logo.svg" alt="" width="24" height="24">
+  <button class="acct" type="button" id="acct" title="Copy your address" hidden><span class="dot"></span><span id="acct-name" hidden></span><span id="acct-addr"></span><span class="copy" id="acct-copy">Copy</span></button>
+  <span class="spacer"></span>
+  <button class="icon-btn" type="button" id="reload" title="Reload" aria-label="Reload">↻</button>
+  <button class="icon-btn" type="button" id="open-tab" title="Open in a browser tab" aria-label="Open in a browser tab">↗</button>
+</header>
+<div class="pbody">
+  <section id="browser" class="browser" hidden>
+    <h1 class="ptitle">Connect apps</h1>
+    <p class="muted small">Sites open in a new tab. Click "Connect wallet" on the site and choose Fort Wallet: every request is checked by Fort Check before you sign.</p>
+    <form id="go-form" class="go" novalidate>
+      <label class="sr-only" for="go-url">Website address</label>
+      <input id="go-url" inputmode="url" autocomplete="off" spellcheck="false" placeholder="Website address, e.g. app.uniswap.org">
+      <button class="btn btn-primary" type="submit">Open</button>
+    </form>
+    <div class="warn-box" id="go-warn" role="alert" hidden></div>
+    <button type="button" class="dapp wc-go" data-path="/app/connect"><span class="mi"><!--icon:link--></span><span><strong>Connect with a QR code or a link</strong><span class="muted small">For a site open on another device (WalletConnect)</span></span></button>
+    <h2 class="sub">Popular apps</h2>
+    <ul class="dapps" id="dapps"></ul>
+    <h2 class="sub">Your connected sites</h2>
+    <ul class="sites" id="b-sites"></ul>
+  </section>
+  <iframe id="site" title="Fort Wallet" referrerpolicy="same-origin" allow="clipboard-write"></iframe>
+</div>
+<nav class="bnav" id="bnav" aria-label="Wallet sections">
+  <button type="button" data-path="/app"><!--icon:wallet--><span>Wallet</span></button>
+  <button type="button" data-path="/app/send" data-also="/app/receive,/app/request,/app/pockets,/app/x"><!--icon:sendrecv--><span>Send / Receive</span></button>
+  <button type="button" data-path="/app/buy" data-also="/app/trade,/app/gas"><!--icon:swap--><span>Buy / Swap</span></button>
+  <button type="button" data-path="browser" data-also="/app/connect"><!--icon:link--><span>Connect apps</span></button>
+  <button type="button" data-path="/app/menu"><!--icon:more--><span>More</span></button>
+</nav>
+<script src="common.js"></script>
+<script src="panel.js"></script>
+</body>
+</html>

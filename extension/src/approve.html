@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Fort Wallet · Review</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body class="win">
+<header class="bar"><img src="img/logo.svg" alt="" width="22" height="22"><strong>Fort Wallet</strong><span class="spacer"></span><span class="chip" id="net"></span></header>
+<main id="main">
+  <p class="muted small" id="loading">Loading…</p>
+  <section id="view" hidden>
+    <p class="eyebrow" id="kind"></p>
+    <h1 id="title"></h1>
+    <div class="site"><span class="dot" id="site-dot"></span><span class="mono" id="site"></span></div>
+    <label class="field" id="pick-box" hidden><span>With which wallet?</span><select id="pick"></select></label>
+    <dl class="facts" id="facts"></dl>
+    <h2 class="sub">Fort Check</h2>
+    <ul class="checks" id="checks"></ul>
+    <details class="raw" id="raw-box" hidden><summary>Show the raw request</summary><pre id="raw"></pre></details>
+    <label class="check" id="risk-box" hidden><input type="checkbox" id="risk"><span>I understand the risk and still want to continue.</span></label>
+    <form id="pw-form" hidden><label class="field"><span>Password</span><input type="password" id="pw" autocomplete="current-password"></label>
+      <p class="muted small">Your password unlocks your wallet on this device for 5 minutes. It is never sent anywhere.</p></form>
+    <p class="error" id="error" role="alert"></p>
+  </section>
+</main>
+<footer class="actions" id="actions" hidden>
+  <button type="button" class="btn" id="reject">Reject</button>
+  <button type="button" class="btn btn-primary" id="approve">Approve</button>
+</footer>
+<script src="vendor/ethers.umd.min.js"></script>
+<script src="keybox.js"></script>
+<script src="common.js"></script>
+<script src="approve.js"></script>
+</body>
+</html>

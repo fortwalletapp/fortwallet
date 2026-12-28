@@ -1,0 +1,38 @@
+name: Something does not work
+description: A page, a button, a price, a translation...
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Never write your 12 words, a private key or a password here.** Nobody from Fort Wallet will ever ask for them. If someone does, it is a thief.
+        A security problem? Not here: open the "Security and quality" tab of this repository, then "Report a vulnerability".
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What you did, what you saw, and what you expected.
+    validations:
+      required: true
+  - type: dropdown
+    id: where
+    attributes:
+      label: Where?
+      options: [The website on a computer, The website on a phone, The browser extension, My own copy of the code]
+    validations:
+      required: true
+  - type: input
+    id: browser
+    attributes:
+      label: Browser and device
+      placeholder: Edge 143 on Windows 11, Safari on an iPhone 15...
+  - type: input
+    id: network
+    attributes:
+      label: Network and token, if there is one
+      placeholder: Base, USDC
+  - type: textarea
+    id: more
+    attributes:
+      label: Anything else
+      description: A picture helps. Hide your balance and your addresses if you prefer that nobody sees them. Everything here is public.
