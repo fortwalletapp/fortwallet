@@ -42,15 +42,32 @@
       );
     } else {
       const head = el('div', 'c-head');
-      head.append(el('strong', 'c-nick', m.nick), el('time', 'c-time', time(m.at)));
-      if (!m.mine) {
+      head.append(
+        m.bot
+          ? Object.assign(el('span', 'c-guard-badge', '🛡️ Fort Guard'), { translate: false })
+          : Object.assign(el('a', 'c-nick', m.nick), { href: `/app/people?u=${encodeURIComponent(m.nick)}`, translate: false }),
+        el('time', 'c-time', time(m.at))
+      );
+      if (!m.mine && !m.bot) {
         const r = el('button', 'c-report', 'Report');
         r.type = 'button';
         r.title = 'Report this message to Fort Guard';
         r.addEventListener('click', () => report(m.id, r));
         head.append(r);
       }
-      li.append(head, el('p', 'c-body', m.body));
+      const p = el('p', 'c-body');
+      if (m.bot) {
+        li.classList.add('c-bot');
+        p.textContent = m.body;
+      } else {
+        p.translate = false;
+        p.append(window.FWCards.words(m.body, m.tags));
+      }
+      li.append(head, p);
+      const t = window.FWCards.cards(m.tags, (c) => {
+        location.href = `/app${c.to}`;
+      });
+      if (t) li.append(t);
     }
     return li;
   }
@@ -134,6 +151,12 @@
     e.preventDefault();
     err('');
     const body = $('#c-text').value.trim();
+    const first = window.FWGuard.check(body);
+    if (first.action === 'block') {
+      err(first.reason);
+      $('#c-text').value = '';
+      return;
+    } // secret words do not even leave this device
     if (!body) {
       $('#c-text').focus();
       err('Message missing: write something first.');
@@ -173,8 +196,13 @@
       err('Chat name missing: choose the name other members will see.');
       return;
     }
+    if (!$('#c-rules').checked) {
+      err('Read the rules of the chat, and tick the box.');
+      $('#c-rules').focus();
+      return;
+    }
     try {
-      const r = await api('POST', '/api/chat/nickname', { nickname: nick });
+      const r = await api('POST', '/api/chat/nickname', { nickname: nick, rules: true });
       me = r.nickname;
       enter();
     } catch (ex) {
@@ -187,6 +215,7 @@
     $('#c-name').hidden = false;
     $('#c-cancel').hidden = false;
     $('#c-join').textContent = 'Save the name';
+    $('#c-rules').checked = true;
     $('#c-nick').value = me || '';
     $('#c-nick').focus();
   });
@@ -216,8 +245,10 @@
   (async () => {
     const p = await api('GET', '/api/chat/me');
     mutedUntil = p.mutedUntil;
-    if (!p.nickname) {
+    $('#c-rules').checked = p.rules;
+    if (!p.nickname || !p.rules) {
       $('#c-name').hidden = false;
+      $('#c-nick').value = p.nickname || '';
       $('#c-nick').focus();
       return;
     }

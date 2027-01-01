@@ -5,14 +5,19 @@
 // Alice has a wallet here: the money goes straight to it. She has none yet: it waits for her X account in the contract.
 // This server never holds anyone's key or money. What it does hold, and what that allows, is written in evm/src/FortXPay.sol.
 const crypto = require('node:crypto');
-const { ZeroAddress, getAddress } = require('ethers');
+const { ZeroAddress, getAddress, keccak256, toUtf8Bytes } = require('ethers');
 const { makeX, isId, idAt, timeOf } = require('./api');
-const { read, wish } = require('./read');
-const { answer } = require('./texts');
+const { read, wish, asksToken, cashtags, asksDrop } = require('./read');
+const { answer, found } = require('./texts');
+const Words = require('../tokenwords');
+const Card = require('../card');
+const { picture: talkPicture } = require('./talk');
 const { makeChain, loadKeys, ABI, NETWORKS } = require('./chain');
 const { stockWords } = require('./stocks');
 const { makeSolana, isAddress: isSol } = require('./solana');
 const { mountAll } = require('./all');
+const { mountDrops } = require('./drops');
+const { twin } = require('./twins');
 const MIN = 60_000;
 const HOUR = 60 * MIN;
 const DAY = 24 * HOUR;
@@ -22,7 +27,7 @@ const RISK_VERSION = 4; // of the warning shown before payments without confirma
 const ORDER = [8453, 10, 42161, 4663, 56, 137, SOL, 1, BTC]; // cheapest network fees first
 const DOLLARS = ['USDC', 'USDT', 'USDG']; // coins worth one dollar: each network has at least one of them
 const STABLE = ['USDC', 'USDG', 'USDT', 'TUSD'];
-const LIMITS = { open: 20, auto: 30, answers: 20, answersAll: 300, waiting: 10 }; // per person and per day, except open: waiting at the same time
+const LIMITS = { open: 20, auto: 30, answers: 20, answersAll: 300, waiting: 10, checks: 5, talks: 10, sorts: 30 }; // per person and per day, except open: waiting at the same time
 
 /** "0.5" and 6 decimals: 500000n. null when it has more decimals than the coin. */
 function toRaw(amount, decimals) {
@@ -51,6 +56,12 @@ function contractsFrom(text) {
 const settings = (env = process.env) => ({
   clientId: String(env.X_CLIENT_ID || '').trim(),
   clientSecret: String(env.X_CLIENT_SECRET || '').trim(),
+  dayChecks:
+    env.XPAY_CHECKS_PER_DAY !== undefined && env.XPAY_CHECKS_PER_DAY !== '' && Number(env.XPAY_CHECKS_PER_DAY) >= 0
+      ? Number(env.XPAY_CHECKS_PER_DAY)
+      : 100,
+  dayTalks:
+    env.X_TALKS_PER_DAY !== undefined && env.X_TALKS_PER_DAY !== '' && Number(env.X_TALKS_PER_DAY) >= 0 ? Number(env.X_TALKS_PER_DAY) : 150,
   handle: String(env.X_HANDLE || 'fortwalletapp')
     .trim()
     .replace(/^@/, ''),
@@ -79,6 +90,10 @@ function mountX(
     log,
     isAdmin,
     moved = () => {},
+    tokens = null,
+    analysis = null,
+    talk = () => null,
+    place = (req) => req.ip || '',
     site,
     keysFile,
     noTimers,
@@ -87,6 +102,8 @@ function mountX(
     xApi,
     xSite,
     networks,
+    used = () => {} /* lib/doors.js: one free try of this section is used */,
+    may = async () => true /* lib/doors.js: a key, or a try left */,
     now = () => Date.now(),
     tick,
   }
@@ -294,7 +311,9 @@ function mountX(
       (async () => {
         try {
           const t = await x.refresh(b.refresh);
-          q.keep.run(JSON.stringify({ ...b, access: t.access, refresh: t.refresh || b.refresh, exp: t.exp }));
+          q.keep.run(
+            JSON.stringify({ ...b, access: t.access, refresh: t.refresh || b.refresh, exp: t.exp, scope: t.scope || b.scope || '' })
+          );
           q.del.run('x-error');
           return t.access;
         } catch (e) {
@@ -351,6 +370,64 @@ function mountX(
       return null;
     }
   }
+
+  /** One post with its picture when X lets us send one, else one or two posts. The same rules as any answer. words: () -> { alone, two }; draw: () -> the picture, or null */
+  async function send(postId, author, words, draw, other = null) {
+    try {
+      const spare = [...(crowd.get(postId) || []), other].filter(Boolean);
+      if (spare.length > 10) return null;
+      const full = () =>
+        quiet(author, other) ||
+        !running() ||
+        lost() ||
+        spentNow().answers >= LIMITS.answersAll ||
+        q.told.get(author, now() - DAY).n >= LIMITS.answers;
+      if (full()) return null;
+      const t = await words();
+      const said = () => {
+        q.spend.run(day(), 0, 0, 0, 1);
+        const row = db.prepare('SELECT result FROM x_posts WHERE post_id = ?').get(postId);
+        if (row && !row.result.endsWith('+')) q.result.run(`${row.result}+`, postId);
+      };
+      let media = null;
+      if (draw && /\bmedia\.write\b/.test((bot() || {}).scope || '')) {
+        try {
+          media = await x.upload(await botToken(), draw());
+        } catch (e) {
+          put('x-error', `Picture not sent: ${e.message}`);
+        }
+      }
+      if (media) {
+        said();
+        return await x.answer(await botToken(), postId, t.alone, spare, media);
+      }
+      let id = null;
+      for (const text of t.two) {
+        if (id && full()) break;
+        said();
+        id = await x.answer(await botToken(), postId, text, spare);
+      }
+      return id;
+    } catch (e) {
+      put('x-error', `Answer not sent: ${e.message}`);
+      return null;
+    }
+  }
+
+  /** The analysis of a token (lib/analysis.js). asked: the question in the words of its author, when Claude may write the answer (lib/xpay/talk.js) */
+  const show = (postId, author, a, other = null, asked = null) =>
+    send(
+      postId,
+      author,
+      async () => {
+        const ref = String(postId).slice(-5);
+        const t = Words.posts(a, { ref, now: now() });
+        const own = asked && talk() ? await talk().write(asked.post, asked.above, t.two.join('\n'), ref) : null;
+        return own ? { alone: own, two: [own] } : t;
+      },
+      () => Card.token(Words.picture(a, now())),
+      other
+    );
 
   // ---------------------------------------------------------------- who is who
   const linked = (xId) => {
@@ -483,8 +560,36 @@ function mountX(
       else q.unhush.run(String(post.author_id));
       return note(w);
     }
+    const above = (post.referenced_tweets || []).filter((t) => t && t.type === 'replied_to').map((t) => String(t.id));
+    if (now() - timeOf(first) <= DAY && above.length && drops.hand(post, above)) return note('hand'); // an answer under an envelope
+    const about = asksToken(post, b);
+    if (about)
+      return now() - timeOf(first) > DAY
+        ? note('late')
+        : checkToken(post, first, note, { ...about, asked: { post: wholeText(post), above: '' } }).catch(() => note('nocheck-x'));
+    const gift = asksDrop(post, b);
+    if (gift) {
+      if (now() - timeOf(first) > DAY) return note('late');
+      const who = linked(String(post.author_id));
+      if (!who) {
+        note('nolink');
+        if (q.told.get(String(post.author_id), now() - DAY).n < 1) say(first, String(post.author_id), 'nolink');
+        return 'nolink';
+      }
+      if (gift.worth) {
+        const px = await priceOf(gift.unit).catch(() => null);
+        const v = px ? inUnits(gift.amount, px, gift.unit) : null;
+        if (!v) {
+          note('unclear-price');
+          say(first, who.x_id, 'price', { unit: gift.unit });
+          return 'unclear-price';
+        }
+        gift.amount = v;
+      }
+      return drops.prepare(gift, who, first, note);
+    }
     const r = read(post, b, { stocks: stockNames() });
-    if (r.kind === 'none') return note('none');
+    if (r.kind === 'none') return now() - timeOf(first) > DAY ? note('none') : anything(post, first, note).catch(() => note('talk-lost'));
     const age = now() - timeOf(first);
     if (age > DAY) return note('late');
     // in a conversation, X puts our name in front of every answer: unless its author typed it, only a clear order counts. We do not interrupt people who talk
@@ -598,6 +703,212 @@ function mountX(
     return 'ask';
   }
 
+  // ---------------------------------------------------------------- "check", "$PEPE?": what is this token worth looking at? For anyone, linked or not
+  const checksBy = db.prepare("SELECT COUNT(*) n FROM x_posts WHERE author = ? AND at > ? AND result LIKE 'check%'");
+  const checksAll = db.prepare("SELECT COUNT(*) n FROM x_posts WHERE at > ? AND result LIKE 'check%'");
+  const wholeText = (p) =>
+    `${(p.note_tweet || {}).text || p.text || ''} ${[...((p.entities || {}).urls || []), ...(((p.note_tweet || {}).entities || {}).urls || [])].map((u) => (u && (u.unwound_url || u.expanded_url)) || '').join(' ')}`;
+  /** the address is in the post, else in the one it answers or quotes. By its name when there is no address: our own token first, then the largest one of that name. Never "safe". It costs us one to three cents: so many a day, per person and in all */
+  async function checkToken(post, first, note, about = { names: [], strict: true }) {
+    // our own token, said to us without a question, is a greeting: no answer (about.bare). In a conversation, a question counts only when its author typed our name
+    const author = String(post.author_id);
+    if (!tokens || !running() || lost() || quiet(author)) return note('nocheck-off');
+    if (checksAll.get(now() - DAY).n >= conf.dayChecks || checksBy.get(author, now() - DAY).n >= LIMITS.checks) return note('nocheck-many');
+    const b = bot();
+    const refs = (post.referenced_tweets || []).filter((t) => t && ['replied_to', 'quoted'].includes(t.type));
+    const [own] = tokens.find(wholeText(post));
+    let address = own || about.address || null;
+    let other = about.other || null;
+    let name = about.names[0] || null;
+    const inTalk = refs.some((t) => t.type === 'replied_to');
+    const mine = analysis && analysis.own ? analysis.own() : null;
+    if (
+      about.bare &&
+      mine &&
+      ((name && String(mine.symbol).toUpperCase() === name) || (own && String(mine.address).toLowerCase() === own.toLowerCase()))
+    )
+      return note('chat');
+    if (!about.strict && inTalk && !(await typed(post).catch(() => false))) return note('nocheck-chat');
+    for (const t of about.read ? [] : refs) {
+      // the post above: is our name there because X added it, and what does it sell?
+      if ((address || name) && (t.type === 'quoted' || !about.strict)) continue;
+      const p = await x.post(await botToken(), String(t.id));
+      if (!p) continue;
+      const ours = String(p.author_id) === b.id;
+      if (
+        t.type === 'replied_to' &&
+        !own &&
+        (ours ||
+          ((p.entities || {}).mentions || []).some(
+            (m) => m && (String(m.id) === b.id || String(m.username).toLowerCase() === b.handle.toLowerCase())
+          ))
+      )
+        return note('nocheck-chat');
+      if (!ours && !other) other = String(p.author_id);
+      if (!address && !name) {
+        [address] = tokens.find(wholeText(p));
+        const l = address ? [] : cashtags(wholeText(p));
+        if (l.length === 1) [name] = l;
+      }
+    }
+    const tell2 = (word, code, data) => {
+      note(word);
+      say(first, author, code, { ...data, ...(other && other !== author ? { other } : {}) });
+      return word;
+    };
+    let coin = null;
+    if (!address && name && analysis) {
+      const n = await analysis.named(name).catch(() => null);
+      if (!n) return tell2('check-name', 'checkname', { name });
+      address = n.address || null;
+      coin = n.coin || null;
+      if (!address && coin) {
+        const c = await analysis.coin(coin, n.own !== false).catch(() => null);
+        if (!c) return tell2('check-lost', 'checklost', { token: `$${name}` });
+        note('check-coin');
+        await show(first, author, c, other !== author ? other : null, about.asked);
+        return 'check-coin';
+      }
+    }
+    if (!address) return tell2('check-no', 'checkno');
+    const short = `${address.slice(0, 6)}…${address.slice(-4)}`;
+    const a = analysis ? await analysis.analyse(address, coin).catch(() => null) : null;
+    if (a && a.found && (a.mark || a.stock)) {
+      const word = `check-${a.level === 'unknown' ? 'lost' : a.word}`;
+      if (a.level !== 'unknown') {
+        note(word);
+        await show(first, author, a, other !== author ? other : null, about.asked);
+        return word;
+      }
+    }
+    const v = await tokens.check(address).catch(() => null);
+    if (!v || v.level === 'unknown') return tell2('check-lost', 'checklost', { token: short });
+    if (!v.found) return tell2('check-where', 'checkwhere', { token: short });
+    return tell2(`check-${v.level}`, 'check', { token: short, net: v.network, level: v.level, notes: found(v.notes) });
+  }
+
+  // ---------------------------------------------------------------- any other question: "how is the market?", "worth it?" under a post, "and its liquidity?" under our own answer (lib/xpay/talk.js)
+  const talksBy = db.prepare("SELECT COUNT(*) n FROM x_posts WHERE author = ? AND at > ? AND result LIKE 'talk%' AND result LIKE ?");
+  const talksAll = db.prepare("SELECT COUNT(*) n FROM x_posts WHERE at > ? AND result LIKE 'talk%+'");
+  /** Claude says what its author needs, our program answers. Nothing that costs before we know that somebody speaks to us: in a conversation, our name was typed by its author, or the post answers one of ours */
+  async function anything(post, first, note) {
+    const author = String(post.author_id);
+    const t = talk();
+    if (!t || !t.on() || !running() || lost() || quiet(author)) return note('none');
+    if (
+      talksAll.get(now() - DAY).n >= conf.dayTalks ||
+      talksBy.get(author, now() - DAY, 'talk%+').n >= LIMITS.talks ||
+      talksBy.get(author, now() - DAY, 'talk%').n >= LIMITS.sorts
+    )
+      return note('none-many');
+    const b = bot();
+    const text = wholeText(post);
+    if (text.replace(/https?:\/\/\S+|@\w+|[^\p{L}]/gu, '').length < 3) return note('none');
+    const refs = (post.referenced_tweets || []).filter((r) => r && ['replied_to', 'quoted'].includes(r.type));
+    let above = '';
+    let other = null;
+    const found2 = tokens ? tokens.find(text) : [];
+    let address = found2[0] || null;
+    for (const r of refs.slice(0, 2)) {
+      const p = await x.post(await botToken(), String(r.id));
+      if (!p) {
+        if (r.type === 'replied_to') return note('none');
+        continue;
+      }
+      const ours = String(p.author_id) === b.id;
+      const calls = ((p.entities || {}).mentions || []).some(
+        (m) => m && (String(m.id) === b.id || String(m.username).toLowerCase() === b.handle.toLowerCase())
+      );
+      if (r.type === 'replied_to' && !ours && calls) return note('chat');
+      if (!ours && !other) other = String(p.author_id);
+      const said = wholeText(p);
+      above = `${above}${above ? '\n' : ''}${said}`;
+      if (!address && tokens && !ours) [address = null] = tokens.find(said);
+    }
+    const w = await t.need(text, above);
+    if (!w || w.kind === 'none') return note('talk-none');
+    const asked = { post: text, above };
+    const away = other && other !== author ? other : null;
+    if (w.kind === 'token')
+      return checkToken(post, first, note, {
+        names: w.names,
+        strict: true,
+        read: true,
+        address: w.names.length && !found2.length && !above.toUpperCase().includes(w.names[0]) ? null : address,
+        other,
+        asked,
+      }); // an address is the one that is written, never one that Claude gives
+    const ref = first.slice(-5);
+    const r = await t.say(w, text, ref);
+    if (!r) return note('talk-lost');
+    note(`talk-${w.kind}`);
+    await send(
+      first,
+      author,
+      async () => {
+        const own = await t.write(text, above, r.facts, ref);
+        return { alone: own || r.text, two: [own || r.text] };
+      },
+      r.market ? () => Card.market(talkPicture(r.market, now())) : null,
+      away
+    );
+    return `talk-${w.kind}`;
+  }
+
+  // ---------------------------------------------------------------- who is paid: someone known, a new person, or a name that looks like another one (twins.js)
+  const paidTo = db.prepare(
+    "SELECT to_x id, to_handle handle, MAX(at) at FROM x_pays WHERE from_user = ?1 AND state IN ('sent', 'paid', 'held', 'done') GROUP BY to_x ORDER BY at DESC LIMIT 500"
+  );
+  const paidBy = db.prepare(
+    "SELECT from_x id, from_handle handle, MAX(at) at FROM x_pays WHERE to_user = ?1 AND from_user != ?1 AND state IN ('paid', 'done') GROUP BY from_x ORDER BY at DESC LIMIT 500"
+  );
+  /** the X accounts that this person knows: those they paid, those who paid them, their own, ours */
+  function circle(userId) {
+    const l = paidTo.all(userId).map((p) => ({ ...p, how: 'paid' }));
+    const have = new Set(l.map((p) => p.id));
+    for (const p of paidBy.all(userId)) if (!have.has(p.id)) l.push({ ...p, how: 'got' });
+    const me = q.link.get(userId);
+    if (me) l.push({ id: me.x_id, handle: me.handle, how: 'me' });
+    const b = bot();
+    if (b) l.push({ id: b.id, handle: b.handle, how: 'us' });
+    return l;
+  }
+  const faces = new Map();
+  let facesOf = { day: '', n: 0 };
+  const FACES = 100; // looked up at X, $0.01 each: so many a day, and kept a day
+  async function face(xId) {
+    const h = faces.get(xId);
+    if (h && now() - h.at < DAY) return h.v;
+    if (facesOf.day !== day()) facesOf = { day: day(), n: 0 };
+    if (facesOf.n >= FACES || !bot() || lost()) return null;
+    facesOf.n += 1;
+    const v = await x.about(await botToken(), xId).catch(() => null);
+    if (v) {
+      q.spend.run(day(), 0, 0, 10, 0);
+      if (faces.size > 2000) faces.clear();
+      faces.set(xId, { at: now(), v });
+    }
+    return v;
+  }
+  async function whoIs(row) {
+    const l = circle(row.from_user);
+    const t = twin(row.to_handle, row.to_x, l);
+    const first = !l.some((p) => p.id === row.to_x && p.how === 'paid');
+    const f = first ? await face(row.to_x).catch(() => null) : null;
+    return {
+      first,
+      ...(t ? { twin: { handle: t.handle, how: t.how, at: t.at || null } } : {}),
+      ...(f
+        ? {
+            name: f.name,
+            since: f.since,
+            followers: f.followers,
+            ...(f.handle.toLowerCase() !== row.to_handle.toLowerCase() ? { renamed: f.handle } : {}),
+          }
+        : {}),
+    };
+  }
+
   // ---------------------------------------------------------------- payments without confirmation
   /** Did the author type our name, or did X add it because we already take part in that conversation? (reads the post answered, $0.005) */
   async function typed(post) {
@@ -617,9 +928,11 @@ function mountX(
     if (!running()) return 'stopped';
     if (!r.whole) return 'words';
     if (age > 10 * MIN) return 'late';
+    if (!(await may(q.user.get(from.user_id), 'post').catch(() => true))) return 'door'; // it waits on its author's page, and nothing is lost
     const row = q.pay.get(id);
     const moved = movedAt(row.to_x);
     if (moved && moved > now() - 2 * DAY) return 'moved';
+    if (twin(row.to_handle, row.to_x, circle(from.user_id))) return 'twin';
     if (q.autos24.get(from.user_id, now() - DAY).n >= LIMITS.auto) return 'many';
     if (!q.accepted.get(from.user_id, 'x-auto', RISK_VERSION)) return 'place';
     // two ways to leave without asking: the rule inside its author's own address (lib/xpay/all.js), then the permission given to our contract
@@ -835,6 +1148,7 @@ function mountX(
   }
   function finished(row, state, deposit = null) {
     if (!q.state.run(state, deposit, now(), row.id, 'sent').changes) return;
+    used(row.from_user, 'post', row.ref);
     const d = { amount: money(row), handle: row.to_handle, network: netName(row.chain_id) };
     if (row.auto) tell(row.from_user, state === 'held' ? 'x_paid_held' : 'x_paid', d);
     if (state === 'paid' && row.to_user) tell(row.to_user, 'x_got', { ...d, handle: row.from_handle }, '/app');
@@ -1251,6 +1565,7 @@ function mountX(
         const u = ownerOf(d.chain_id, d.sender);
         if (u && v.toHandle) tell(u.id, 'x_free', { amount: `${v.amount} ${v.symbol}`, handle: v.toHandle });
       }
+      await drops.round().catch((e) => console.error('envelopes', e.message));
       q.purge.run(now() - 30 * DAY);
       q.purgeMoves.run(now() - 90 * DAY);
       q.purgeSigned.run(now() - 90 * DAY);
@@ -1350,7 +1665,9 @@ function mountX(
           x.revoke(t.access).catch(() => {});
           return to('wrong');
         }
-        q.keep.run(JSON.stringify({ id: who.id, handle: who.handle, access: t.access, refresh: t.refresh, exp: t.exp, since: now() }));
+        q.keep.run(
+          JSON.stringify({ id: who.id, handle: who.handle, access: t.access, refresh: t.refresh, exp: t.exp, scope: t.scope, since: now() })
+        );
         q.del.run('x-lost');
         q.del.run('x-error');
         if (!get('read-to')) put('read-to', now());
@@ -1482,7 +1799,9 @@ function mountX(
           .concat(q.got.all(u.id, u.id).map((r) => payView(r, u.id)))
           .sort((a, b) => b.at - a.at),
         claims: l ? q.depFor.all(l.x_id).map((d) => depView(d, u)) : [],
-        mine: [...q.depBy.all(u.address.toLowerCase()), ...(u.sol_address ? q.depBy.all(u.sol_address) : [])].map((d) => depView(d, u)),
+        mine: [...q.depBy.all(u.address.toLowerCase()), ...(u.sol_address ? q.depBy.all(u.sol_address) : [])]
+          .filter((d) => !drops.isSeat(d.x_id))
+          .map((d) => depView(d, u)),
       });
     })
   );
@@ -1567,6 +1886,7 @@ function mountX(
       if (hot(row)) return res.json({ pay: payView(row, req.user.id), ways: [], until: hot(row) });
       const u = q.user.get(req.user.id);
       const moved = movedAt(row.to_x);
+      const who = whoIs(row).catch(() => null);
       const ways = await Promise.all(
         plans(row).map(async (p) => {
           const evm = p.id !== SOL && p.id !== BTC;
@@ -1618,7 +1938,7 @@ function mountX(
       const score = (w) =>
         w.problem === 'balance' ? 2 : w.problem ? 3 : w.have === null && w.chainId !== SOL && w.chainId !== BTC ? 1 : 0;
       ways.sort((a, b) => score(a) - score(b));
-      return res.json({ pay: payView(row, req.user.id), ways, moved: moved && moved > now() - 7 * DAY ? moved : null });
+      return res.json({ pay: payView(row, req.user.id), ways, moved: moved && moved > now() - 7 * DAY ? moved : null, who: await who });
     })
   );
   app.post('/api/x/pay/:ref/no', needUser, gate, (req, res) => {
@@ -1630,6 +1950,7 @@ function mountX(
 
   /** Called by the relays of server.js before a transaction signed in the browser leaves: it must be exactly the payment confirmed, and it leaves once. */
   function leaving(user, ref, id, tx) {
+    if (/^drop-/.test(String(ref))) return drops.leaving(user, ref, id, tx) || { error: 'This payment does not exist.' };
     const row = q.byRef.get(String(ref), user.id);
     if (!row) return { error: 'This payment does not exist.' };
     if (row.state !== 'ask') return { error: 'This payment was already sent, or cancelled. Look at your list.' };
@@ -2013,6 +2334,43 @@ function mountX(
     tick,
   });
 
+  // ---------------------------------------------------------------- envelopes
+  const drops = mountDrops(app, {
+    db,
+    needUser,
+    gate,
+    safe,
+    fail,
+    chain,
+    assets,
+    toRaw,
+    fromRaw,
+    ABI,
+    SOL,
+    BTC,
+    netName,
+    linked,
+    linkOf: (id) => q.link.get(id),
+    userOf: (id) => q.user.get(id),
+    say,
+    tell,
+    relay,
+    copy,
+    signing,
+    running,
+    place,
+    RPC,
+    chainById,
+    log,
+    newRef: () => {
+      let r = newRef();
+      while (db.prepare('SELECT 1 FROM x_drops WHERE ref = ?').get(r)) r = newRef();
+      return r;
+    },
+    used,
+    now,
+  });
+
   if (!noTimers) {
     const loop = async () => {
       await poll().catch(() => {});
@@ -2028,11 +2386,15 @@ function mountX(
     const p = byHash.get(hash);
     return p ? { sent: money(p), to: p.to_handle } : null;
   };
+  /** another key of this server, for another work: made from the one that it already keeps, so that there is nothing more to save. null while there is none */ const keyFor =
+    (name) => (keys ? keccak256(toUtf8Bytes(`fort-wallet ${name}|${keys.attester}`)) : null);
   return {
+    keyFor,
     ready,
     running,
     named,
     take,
+    drops,
     poll,
     round,
     settle,

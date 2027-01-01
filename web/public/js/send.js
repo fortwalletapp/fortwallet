@@ -42,7 +42,7 @@
     });
     const j = await r.json();
     if (j.error) {
-      const e = new Error(j.error.message || 'Network error');
+      const e = new Error(window.FW.brief(j.error.message));
       e.data = j.error.data;
       throw e;
     }
@@ -56,7 +56,7 @@
       body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
     });
     const j = await r.json();
-    if (j.error) throw new Error(j.error.message || 'Network error');
+    if (j.error) throw new Error(window.FW.brief(j.error.message));
     return j.result;
   };
   const b64 = (bytes) => btoa(String.fromCharCode(...bytes));
@@ -78,9 +78,7 @@
       ];
       return [
         ...base,
-        ...(heldTokens.get(SOL_ID) || [])
-          .filter((t) => !base.some((b) => b.key === t.address))
-          .map((t) => ({ key: t.address, symbol: t.symbol, decimals: t.decimals, address: t.address })),
+        ...(heldTokens.get(SOL_ID) || []).filter((t) => !base.some((b) => b.key === t.address)).map((t) => ({ key: t.address, ...t })),
       ];
     }
     if (c.id === BTC_ID) return [{ key: 'native', symbol: 'BTC', decimals: 8 }];
@@ -91,7 +89,7 @@
     // plus every other token the wallet holds on this network (from the wallet page's holdings)
     const more = (heldTokens.get(c.id) || [])
       .filter((t) => !base.some((b) => String(b.key).toLowerCase() === t.address.toLowerCase()))
-      .map((t) => ({ key: t.address, symbol: t.symbol, decimals: t.decimals, address: t.address }));
+      .map((t) => ({ key: t.address, ...t }));
     return [...base, ...more];
   }
   const balKey = (cid, key) => `${cid}:${String(key).toLowerCase()}`;
@@ -160,9 +158,43 @@
     direct.set(k, p);
     return p;
   }
+  // everything that can be sent, on every network, with its logo (coinpick.js). Our own token is always there, even before the networks answered
+  const itemOf = (c, a) => ({
+    c,
+    key: a.key,
+    symbol: a.symbol,
+    name: a.name || '',
+    decimals: a.decimals,
+    address: a.key === 'native' ? null : a.address,
+    raw: balanceOf(c.id, a.key),
+    usd: prices.get(balKey(c.id, a.key)) || null,
+    ours: !!a.ours,
+    found: !!a.found,
+  });
+  const coin = window.FW.coinPick({
+    items: () => all.flatMap((c) => assetsOf(c).map((a) => itemOf(c, a))),
+    value: () => {
+      if (!all.length) return null;
+      const { c, a } = current();
+      return c && a ? itemOf(c, a) : null;
+    },
+    pick: (x) => {
+      touched = true;
+      if ($('#network').value !== String(x.c.id)) {
+        $('#network').value = String(x.c.id);
+        fillAssets();
+        drawOwn();
+      }
+      $('#asset').value = x.key;
+      updateBalance();
+    },
+  });
+  let touched = false; // once somebody picks a network or an asset, we never change it for them
   function updateBalance() {
     const { c, a } = current();
+    coin.draw();
     const b = balanceOf(c.id, a.key);
+    worth();
     const way = wayOf(c.id, a.key);
     if (way) {
       $('#to').value = way.to;
@@ -177,7 +209,8 @@
     $('#balance-line').textContent = `Balance: checking on ${c.name}…`;
     fetchDirect(c, a).then((v) => {
       const now = current();
-      if (now.c.id !== c.id || now.a.key !== a.key) return; // the user moved on
+      if (now.c.id !== c.id || now.a.key !== a.key) return;
+      coin.draw(); // the user moved on
       $('#balance-line').textContent =
         v === null
           ? `Balance: ${c.name} is not answering right now. You can still send; try again in a moment.`
@@ -218,6 +251,21 @@
     }
     const gp = BigInt(await evmRpc(c.id, 'eth_gasPrice'));
     return { eip1559: false, gasPrice: gp, likely: gp };
+  }
+
+  /** money that leaves an address in reserve shows its key: said before the first signature */
+  async function reserveNote() {
+    const w = await window.FWWallets.now.catch(() => null);
+    if (!w || !w.reserve) return null;
+    const r = await api('POST', '/api/quantum', { address: w.address || w.btcAddress }).catch(() => null);
+    return r && (r.state === 'hidden' || r.state === 'unsure')
+      ? {
+          level: 'warn',
+          title: 'This is your reserve address',
+          detail:
+            'Nobody can read its key yet. This payment makes it visible for ever. Send everything at once, then make a new one in Protect, Quantum check.',
+        }
+      : null;
   }
 
   // the other wallets of the same person: their address on the chosen network, one press away
@@ -271,18 +319,36 @@
     }
   });
 
-  // ---------------- Fort Check ----------------
-  function lookAlike(to, known, caseSensitive) {
-    const norm = (x) => (caseSensitive ? x : x.toLowerCase());
-    const t = norm(to);
-    const head = caseSensitive ? t.slice(0, 4) : t.slice(2, 6);
-    const tail = t.slice(-4);
-    return known.find((k) => {
-      const n = norm(k);
-      return n !== t && (caseSensitive ? n.slice(0, 4) : n.slice(2, 6)) === head && n.slice(-4) === tail;
-    });
-  }
+  // what the amount is worth, and a part of the balance in one press
+  const worth = window.FW.amounts('#amount', {
+    worth: (t) => {
+      const { c, a } = current();
+      const px = prices.get(balKey(c.id, a.key));
+      const n = window.FW.readNum(t);
+      return px && n !== null && Number(n) > 0 ? `≈ ${usd(Number(n) * px)}` : '';
+    },
+    part: async (n) => {
+      const { c, a } = current();
+      const b = balanceOf(c.id, a.key) ?? (await fetchDirect(c, a));
+      return b === null ? null : b > 0n ? fmtUnits((b * BigInt(n)) / 100n, a.decimals, a.decimals).replace(/,/g, '') : '0';
+    },
+  });
 
+  // ---------------- Fort Check ----------------
+  /** an address made to be taken for one that this person knows (alike.js). Who saved that one under a name reads the name */
+  const copied = (twin, to) => {
+    const c = book.contacts.find((x) => x.address.toLowerCase() === twin.toLowerCase());
+    const own = mineAt(twin);
+    const name = c ? c.label : own ? window.FWWallets.nameOf(own) : null;
+    return {
+      level: 'danger',
+      title: 'Look-alike address',
+      detail: name
+        ? `It starts and ends like the address of ${name}, but the middle is different. This is how address-poisoning scams work.`
+        : 'It starts and ends like an address you used before, but the middle is different. This is how address-poisoning scams work.',
+      pair: { name, known: /^0x/i.test(twin) ? ethers.getAddress(twin.toLowerCase()) : twin, to },
+    };
+  };
   const knownTo = () => [
     ...book.recipients,
     ...book.contacts.map((x) => x.address),
@@ -342,13 +408,9 @@
     }
 
     const known = knownTo();
-    const twin = lookAlike(to, known, false);
+    const twin = window.FW.alike.find(to, known);
     if (twin) {
-      checks.push({
-        level: 'danger',
-        title: 'Look-alike address',
-        detail: `It starts and ends like ${twin}, an address you used before, but the middle is different. This is how address-poisoning scams work.`,
-      });
+      checks.push(copied(twin, to));
       confirm = true;
     }
     const contact = book.contacts.find((x) => x.address === to.toLowerCase());
@@ -365,6 +427,13 @@
       confirm = true;
     }
 
+    if (a.found)
+      checks.push({
+        level: 'warn',
+        title: 'A token that nobody checked',
+        detail:
+          'Somebody sent it to you. You can send it to another address. Never open a website that this token names: that is how most of these tokens steal.',
+      });
     const nat = balanceOf(c.id, 'native');
     const bal = balanceOf(c.id, a.key);
     const fees = await evmFees(c);
@@ -487,8 +556,13 @@
         title: 'This is a program or token mint',
         detail: "SOL sent here is lost. Use the recipient's wallet address.",
       });
-    if (to === me.solAddress)
-      checks.push({ level: 'warn', title: 'This is your own address', detail: 'You would send to yourself and only pay the fee.' });
+    const self = to === me.solAddress;
+    if (self)
+      checks.push({
+        level: 'block',
+        title: 'This is your own address',
+        detail: 'The sender and the recipient are the same wallet. Paste the address of another wallet.',
+      });
     const [info, rentMin] = await Promise.all([
       solRpc('getAccountInfo', [to, { encoding: 'base64', commitment: 'confirmed' }]),
       solRpc('getMinimumBalanceForRentExemption', [0]),
@@ -513,13 +587,9 @@
       confirm = true;
     }
     const known = knownTo();
-    const twin = lookAlike(to, known, true);
+    const twin = window.FW.alike.find(to, known);
     if (twin) {
-      checks.push({
-        level: 'danger',
-        title: 'Look-alike address',
-        detail: `It starts and ends like ${twin}, an address you used before, but the middle is different. This is how address-poisoning scams work.`,
-      });
+      checks.push(copied(twin, to));
       confirm = true;
     }
     const contact = book.contacts.find((x) => x.address === to);
@@ -552,24 +622,30 @@
           detail: `Solana needs at least ${fmtUnits(rent, 9, 9)} SOL to stay in your account, or send everything with Max.`,
         });
     }
-    // Simulation with a placeholder signature: the network runs the transfer without our key.
-    try {
-      const { value } = await solRpc('getLatestBlockhash', [{ commitment: 'confirmed' }]);
-      const msg = window.FWSol.transferMessage({ from: me.solAddress, to, lamports: amount, blockhash: value.blockhash });
-      const unsigned = new Uint8Array(1 + 64 + msg.length);
-      unsigned[0] = 1;
-      unsigned.set(msg, 65);
-      const r = await solRpc('simulateTransaction', [
-        b64(unsigned),
-        { encoding: 'base64', sigVerify: false, replaceRecentBlockhash: true, commitment: 'confirmed' },
-      ]);
-      if (r.value && r.value.err === null)
-        checks.push({ level: 'ok', title: 'Simulation passed', detail: 'The network ran this transfer and it succeeds.' });
-      else if (!checks.some((x) => x.level === 'block'))
-        checks.push({ level: 'block', title: 'Simulation failed', detail: 'The network says this transfer would fail.' });
-    } catch (e) {
-      if (!checks.some((x) => x.level === 'block')) checks.push({ level: 'block', title: 'Simulation unavailable', detail: e.message });
-    }
+    // Simulation with a placeholder signature: the network runs the transfer without our key. Not to oneself: the same account twice in a transaction is refused by Solana, with words that say nothing to anyone.
+    if (!self)
+      try {
+        const { value } = await solRpc('getLatestBlockhash', [{ commitment: 'confirmed' }]);
+        const msg = window.FWSol.transferMessage({ from: me.solAddress, to, lamports: amount, blockhash: value.blockhash });
+        const unsigned = new Uint8Array(1 + 64 + msg.length);
+        unsigned[0] = 1;
+        unsigned.set(msg, 65);
+        const r = await solRpc('simulateTransaction', [
+          b64(unsigned),
+          { encoding: 'base64', sigVerify: false, replaceRecentBlockhash: true, commitment: 'confirmed' },
+        ]);
+        if (r.value && r.value.err === null)
+          checks.push({ level: 'ok', title: 'Simulation passed', detail: 'The network ran this transfer and it succeeds.' });
+        else if (!checks.some((x) => x.level === 'block'))
+          checks.push({ level: 'block', title: 'Simulation failed', detail: 'The network says this transfer would fail.' });
+      } catch (e) {
+        if (!checks.some((x) => x.level === 'block'))
+          checks.push({
+            level: 'block',
+            title: 'Simulation unavailable',
+            detail: `The network could not check this transfer (${e.message}). Nothing was sent: try again in a moment.`,
+          });
+      }
 
     const px = prices.get(balKey(c.id, 'native'));
     const amountUsd = px ? toNum(amount.toString(), 9) * px : null;
@@ -644,7 +720,7 @@
     }
     const mints = new Set((c.tokens || []).map((t) => t.mint));
     const self = to === me.solAddress;
-    if (self) block('This is your own address', 'You would send to yourself and only pay the fee.');
+    if (self) block('This is your own address', 'The sender and the recipient are the same wallet. Paste the address of another wallet.');
     else if (to === SYSTEM || mints.has(to) || to === a.address || (info && info.executable))
       block('This is a program or token mint', "Tokens sent here are lost. Use the recipient's wallet address.");
     else if (info && [S.TOKEN_PROGRAM, S.TOKEN_2022].includes(info.owner))
@@ -658,13 +734,9 @@
       confirm = true;
     }
     const known = knownTo();
-    const twin = lookAlike(to, known, true);
+    const twin = window.FW.alike.find(to, known);
     if (twin) {
-      checks.push({
-        level: 'danger',
-        title: 'Look-alike address',
-        detail: `It starts and ends like ${twin}, an address you used before, but the middle is different. This is how address-poisoning scams work.`,
-      });
+      checks.push(copied(twin, to));
       confirm = true;
     }
     const contact = book.contacts.find((x) => x.address === to);
@@ -717,7 +789,10 @@
           checks.push({ level: 'ok', title: 'Simulation passed', detail: 'The network ran this transfer and it succeeds.' });
         else block('Simulation failed', 'The network says this transfer would fail.');
       } catch (e) {
-        block('Simulation unavailable', e.message);
+        block(
+          'Simulation unavailable',
+          `The network could not check this transfer (${e.message}). Nothing was sent: try again in a moment.`
+        );
       }
     }
     const px = prices.get(balKey(c.id, a.key));
@@ -751,6 +826,10 @@
     if (/^0x[0-9a-fA-F]{40}$/.test(toIn)) throw new Error('This is an EVM address. Choose an EVM network.');
     if (/^(tb1|bcrt1|[mn2])/i.test(toIn) && !BTC.isAddress(toIn))
       throw new Error('This is a Bitcoin TESTNET address: bitcoin sent there is lost. Ask for a mainnet address (bc1…, 1… or 3…).');
+    if (/^bc1z/i.test(toIn))
+      throw new Error(
+        'Addresses that start with bc1z do not work on Bitcoin yet: whatever is sent there can be taken by anybody. Ask for one that starts with bc1q.'
+      ); // BIP 360, a draft
     if (!BTC.isAddress(toIn)) {
       if (window.FWSol.isAddress(toIn)) throw new Error('This is a Solana address. Choose the Solana network.');
       throw new Error(
@@ -768,13 +847,9 @@
       });
     }
     const known = knownTo();
-    const twin = lookAlike(to, known, true);
+    const twin = window.FW.alike.find(to, known);
     if (twin) {
-      checks.push({
-        level: 'danger',
-        title: 'Look-alike address',
-        detail: `It starts and ends like ${twin}, an address you used before, but the middle is different. This is how address-poisoning scams work.`,
-      });
+      checks.push(copied(twin, to));
       confirm = true;
     }
     const contact = book.contacts.find((x) => x.address === to);
@@ -871,6 +946,13 @@
           : c.id === BTC_ID
             ? await fortCheckBtc(c, a, to, amount)
             : await fortCheckEvm(c, a, to, amount);
+      {
+        const n = await reserveNote();
+        if (n) {
+          plan.checks.push(n);
+          plan.confirm = true;
+        }
+      }
       await renderReview();
       show('review');
     } catch (ex) {
@@ -880,6 +962,7 @@
   });
 
   const ICONS = { ok: '✓', info: 'i', warn: '!', danger: '!!', block: '×' };
+  let named = null;
   async function renderReview() {
     $('#rv-network').replaceChildren(window.FW.netLabel(plan.c));
     $('#rv-amount').replaceChildren(
@@ -897,6 +980,7 @@
         const body = el('div');
         body.append(el('strong', '', k.title));
         if (k.detail) body.append(el('p', 'small', k.detail));
+        if (k.pair) body.append(window.FW.alike.view(k.pair));
         if (/^Not enough .+ for the network fee/.test(k.title) && !plan.c.custom) {
           const g = el('a', 'small', 'Get gas');
           g.href = `/app/gas?to=${plan.c.id}`;
@@ -910,7 +994,25 @@
     $('#confirm-box').hidden = blocked || !plan.confirm;
     $('#confirm-last').value = '';
     const caseMatters = plan.c.id === SOL_ID || (plan.c.id === BTC_ID && !/^bc1/.test(plan.to));
-    $('#confirm-label').textContent = `Type the last 4 characters of the recipient address (${caseMatters ? 'case matters' : 'any case'})`;
+    const pair = plan.checks.map((k) => k.pair).find(Boolean);
+    const at = pair
+      ? window.FW.alike.apart(pair.known, plan.to)
+      : null; /* the last letters of a copy are those of the real one: what is typed then is where they differ */
+    plan.ask = at && at.at >= 0 ? at.to[at.at] : plan.to.slice(-4);
+    plan.boxed = plan.ask !== plan.to.slice(-4);
+    $('#confirm-label').textContent = plan.boxed
+      ? 'Type the 4 characters in the box, only if you are sure of this other address'
+      : `Type the last 4 characters of the recipient address (${caseMatters ? 'case matters' : 'any case'})`;
+    /* a name to keep: not for somebody who already has one, and never for a copy */ {
+      const l = $('#contact-label');
+      if (named !== plan.to) {
+        l.value = '';
+        named = plan.to;
+      }
+      const off = blocked || !!pair || !!mineAt(plan.to) || book.contacts.some((x) => x.address.toLowerCase() === plan.to.toLowerCase());
+      l.closest('label').hidden = off;
+      if (off) l.value = '';
+    }
     $('#sign-btn').disabled = blocked;
     $('#sign-btn').textContent = blocked ? 'Blocked by Fort Check' : 'Sign and send';
     $('#password').value = '';
@@ -925,12 +1027,14 @@
     err.textContent = '';
     if (!plan || plan.checks.some((k) => k.level === 'block')) return;
     if (plan.confirm) {
-      const want = plan.to.slice(-4);
+      const want = plan.ask;
       const got = $('#confirm-last').value.trim();
       if (
         plan.c.id === SOL_ID || (plan.c.id === BTC_ID && !/^bc1/.test(plan.to)) ? got !== want : got.toLowerCase() !== want.toLowerCase()
       ) {
-        err.textContent = 'The last 4 characters do not match. Check the address again.';
+        err.textContent = plan.boxed
+          ? 'These are not the 4 characters in the box.'
+          : 'The last 4 characters do not match. Check the address again.';
         return;
       }
     }
@@ -1234,13 +1338,19 @@
     const want = new URLSearchParams(location.search).get('network');
     if (want && chainOf(want)) $('#network').value = want;
     fillAssets();
-    window.FW.decorateSelect($('#network'), (v) => window.FW.netUrl(chainOf(v)));
-    window.FW.decorateSelect($('#asset'), (v, o) => {
-      const c = chainOf($('#network').value);
-      return c ? window.FW.tokenUrl(c.id, v, o.textContent) : null;
-    });
+    const wantCoin = want ? new URLSearchParams(location.search).get('asset') : null;
+    let asked2 = wantCoin;
+    /** the coin of the link, as soon as it is in the list */ const seekCoin = () => {
+      if (!asked2 || touched) return;
+      const o = [...$('#asset').options].find((x) => x.value.toLowerCase() === asked2.toLowerCase());
+      if (o) {
+        $('#asset').value = o.value;
+        asked2 = null;
+      }
+    };
+    seekCoin();
+    updateBalance();
     $('#balance-line').textContent = 'Balance: reading your balances…';
-    let touched = false; // once the user picks a network or an asset, we never change it for them
     $('#network').addEventListener('change', () => {
       touched = true;
       fillAssets();
@@ -1262,6 +1372,14 @@
           })
         );
         drawOwn();
+        // a link of our own pages can fill in another wallet of the same person, by its reference: never an address, which a link from a stranger could carry
+        const sis = new URLSearchParams(location.search).get('own');
+        const w = sis && !ask && /^(main|[a-z2-9]{10})$/.test(sis) ? (book.own || []).find((x) => x.id === sis) : null;
+        const to = w && ownOn(w, chainOf($('#network').value));
+        if (to && !$('#to').value) {
+          $('#to').value = to;
+          $('#to').dispatchEvent(new Event('input', { bubbles: true }));
+        }
       })
       .catch(() => {});
 
@@ -1277,13 +1395,18 @@
           const v = a.balance !== null && a.usd !== null && a.usd !== undefined ? toNum(a.balance, a.decimals) * a.usd : 0;
           chainValue.set(row.chainId, (chainValue.get(row.chainId) || 0) + v);
           assetValue.set(balKey(row.chainId, a.token || 'native'), v);
-          if (a.token && a.balance !== null && BigInt(a.balance) > 0n && (v >= 1 || a.known)) {
+          if (a.token && a.balance !== null && (BigInt(a.balance) > 0n || a.ours))
             heldTokens.set(row.chainId, [
               ...(heldTokens.get(row.chainId) || []),
-              { address: a.token, symbol: a.symbol, decimals: a.decimals },
+              { address: a.token, symbol: a.symbol, name: a.name, decimals: a.decimals, ours: !!a.ours, found: !!a.found },
             ]);
-          }
         }
+      const F = pf.fort;
+      if (F && !(heldTokens.get(F.chainId) || []).some((t) => t.ours))
+        heldTokens.set(F.chainId, [
+          { address: F.token, symbol: F.symbol, name: F.name, decimals: F.decimals, ours: true, found: false },
+          ...(heldTokens.get(F.chainId) || []),
+        ]); // its network has not answered yet: it is shown, and its amount follows
       if (ask && !touched) bestWay(sure);
       else if (!touched && !want) {
         // open on the network, then the asset, where the user holds the most
@@ -1301,6 +1424,7 @@
         const keep = $('#asset').value;
         fillAssets();
         if ([...$('#asset').options].some((o) => o.value === keep)) $('#asset').value = keep;
+        seekCoin();
       }
       updateBalance();
       drawOwn();
@@ -1309,7 +1433,18 @@
       .then(apply)
       .catch(() => {})
       .then(() => api('GET', '/api/portfolio?fresh=1'))
-      .then((pf) => apply(pf, true))
+      .then((pf) => {
+        apply(pf, true);
+        let n = 0;
+        const again = () =>
+          setTimeout(async () => {
+            n += 1;
+            const r = await api('GET', '/api/portfolio?quick=1').catch(() => null);
+            if (r) apply(r, true);
+            if (n < 10 && (!r || r.updating)) again();
+          }, 2000);
+        if (pf.updating) again();
+      }) // the tokens of a wallet seen for the first time take a few seconds
       .catch(() => {
         if (!balances.size) $('#balance-line').textContent = 'Balance: unavailable right now. You can still send.';
       });

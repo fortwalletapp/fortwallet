@@ -482,13 +482,51 @@ test('WalletConnect: off without a project id; only its page may use its servers
   }
 });
 
-test('platform token: fee steps, 24 hours, vault, lost network, sweep of every account', async () => {
+test('"I have just bought some": a reading that began before is not the answer', async () => {
   const H = require('../lib/holder');
+  const { AbiCoder, Interface } = require('ethers');
+  let t = 1e12;
+  let have = 49_999n;
+  let open = null;
+  const asked = [];
+  const word = (n) => `0x${n.toString(16).padStart(64, '0')}`;
+  const call = async (c, m, p) => {
+    const now = have;
+    asked.push(now);
+    if (asked.length === 2)
+      await new Promise((ok) => {
+        open = ok;
+      });
+    const d = String((p[0] && p[0].data) || '');
+    return d.startsWith('0x313ce567') ? word(0n) : word(now);
+  };
+  const h = H.makeHolder({
+    rule: { chainId: 1, token: '0x1111111111111111111111111111111111111111', decimals: 0, tiers: [{ min: 1, fee: 0 }] },
+    chain: { id: 1 },
+    call,
+    now: () => t,
+    vaultOf: async () => null,
+  });
+  const me = ['0x2222222222222222222222222222222222222222'];
+  const old = h.count(me);
+  while (!open)
+    await new Promise((ok) => {
+      setImmediate(ok);
+    });
+  have = 130_000n;
+  t += 1000;
+  const fresh = h.count(me, true);
+  open();
+  assert.equal(await old, 49_999);
+  assert.equal(await fresh, 130_000);
+});
+test('platform token: fee steps at once, vault, imported wallets, locks, lost network', async () => {
+  const H = require('../lib/holder');
+  const { Interface } = require('ethers');
   const T = '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913';
   const W = (n) => '0x' + BigInt(n).toString(16).padStart(64, '0');
   const owner = '0x' + '11'.repeat(20);
   const vault = '0x' + '22'.repeat(20);
-  const hour = 3600_000;
   const E = 10n ** 18n;
   for (const bad of ['', 'x', '8453', '8453:0x12', `8453:${USDC}00`, '501:0OIl', `501:${T}`, T])
     assert.equal(H.settings({ HOLDER_TOKEN: bad }), null, bad);
@@ -513,33 +551,42 @@ test('platform token: fee steps, 24 hours, vault, lost network, sweep of every a
   let down = false;
   let t = 1_000_000;
   let asked = 0;
-  let list = [];
-  const mk = (r, call, v, store) =>
+  let multi = true;
+  let fam = (u) => [u];
+  let locks = [];
+  const L = new Interface(require('../public/js/locklib').ABI);
+  const held = {};
+  const BOX = '0x' + '99'.repeat(20);
+  const MC = new Interface([
+    'function aggregate3((address target, bool allowFailure, bytes callData)[] calls) payable returns ((bool success, bytes returnData)[] returnData)',
+  ]);
+  const one = (to, data) =>
+    to.toLowerCase() === BOX
+      ? L.encodeFunctionResult('get', [held[Number(BigInt('0x' + data.slice(10)))]])
+      : data === '0x313ce567'
+        ? W(18)
+        : W(bal['0x' + data.slice(-40)] || 0n);
+  const chainCall = async (c, m, [{ to, data }]) => {
+    asked += 1;
+    if (down) throw new Error('down');
+    return /ca11bde/i.test(to)
+      ? multi
+        ? MC.encodeFunctionResult('aggregate3', [
+            MC.decodeFunctionData('aggregate3', data)[0].map((x) => [true, one(x.target, x.callData)]),
+          ])
+        : '0x'
+      : one(to, data);
+  };
+  const mk = (r, call, v) =>
     H.makeHolder({
       rule: r && { ...r, tiers: LADDER },
       chain: {},
       now: () => t,
-      users: () => list,
-      store,
-      call: async (...a) => {
-        asked += 1;
-        if (down) throw new Error('down');
-        return call(...a);
-      },
+      family: (u) => fam(u),
+      call,
       vaultOf: async () => v,
+      locksOf: (l) => (l.some((a) => a === owner) ? locks : []),
     });
-  const { Interface } = require('ethers');
-  const MC = new Interface([
-    'function aggregate3((address target, bool allowFailure, bytes callData)[] calls) payable returns ((bool success, bytes returnData)[] returnData)',
-  ]);
-  const chainCall = async (c, m, [{ to, data }]) =>
-    /ca11bde/i.test(to)
-      ? MC.encodeFunctionResult('aggregate3', [
-          MC.decodeFunctionData('aggregate3', data)[0].map((x) => [true, W(bal['0x' + x.callData.slice(-40)] || 0n)]),
-        ])
-      : data === '0x313ce567'
-        ? W(18)
-        : W(bal['0x' + data.slice(-40)] || 0n);
   const h = mk(rule, chainCall, vault);
   const u = { id: 1, address: owner };
   const S = async () => {
@@ -554,123 +601,89 @@ test('platform token: fee steps, 24 hours, vault, lost network, sweep of every a
   bal[owner] = E - 1n;
   assert.equal(await S(), null, 'a little less than one');
   bal[vault] = 1n;
-  let s = await S();
-  assert.equal(s.fee, null, 'one token, address and vault together: not before 24 hours');
-  assert.equal(s.next.fee, 0.004);
-  assert.equal(s.next.at, t + 24 * hour);
-  t += 24 * hour - 62_000;
-  assert.equal(await fee(), null, 'some seconds before');
-  t += 1000;
-  assert.equal(await fee(), 0.004);
-  // each step has its own 24 hours, and the exact limits belong to the better step
-  bal[owner] = 10_000n * E - 1n;
+  assert.deepEqual(await S(), { name: 'bFORT', fee: 0.004 }, 'one token, address and vault together: at once');
   bal[vault] = 0n;
-  assert.equal((await S()).next, null, '9,999.99: same step');
-  bal[owner] += 1n;
-  s = await S();
-  assert.equal(s.fee, 0.004);
-  assert.equal(s.next.fee, 0.003);
-  t += 12 * hour;
-  bal[owner] = 100_000n * E;
-  s = await S();
-  assert.equal(s.fee, 0.004);
-  assert.equal(s.next.fee, 0.003, 'the nearest one is said first');
-  t += 12 * hour;
-  s = await S();
-  assert.equal(s.fee, 0.003);
-  assert.equal(s.next.fee, 0, 'bought together: straight to the best step');
-  t += 12 * hour;
-  assert.equal(await fee(), 0);
-  bal[owner] = 99_999n * E;
-  assert.equal(await fee(), 0.001, 'below 100,000: the next step at once');
-  bal[owner] = 50_000n * E;
-  assert.equal(await fee(), 0.001);
-  bal[owner] = 49_999n * E;
-  assert.equal(await fee(), 0.003);
-  bal[owner] = 100_000n * E;
-  s = await S();
-  assert.equal(s.fee, 0.003, 'bought again: 24 hours again');
-  assert.equal(s.next.fee, 0);
+  for (const [n, f] of [
+    [9_999n, 0.004],
+    [10_000n, 0.003],
+    [49_999n, 0.003],
+    [50_000n, 0.001],
+    [99_999n, 0.001],
+    [100_000n, 0],
+    [9_999n, 0.004],
+  ]) {
+    bal[owner] = n * E;
+    assert.equal(await fee(), f, `${n}`);
+  }
+  bal[owner] = 100_000n * E - 1n;
+  assert.equal(await fee(), 0.001, 'the exact limit belongs to the better step');
   bal[owner] = 0n;
-  assert.equal(await S(), null, 'sold');
+  assert.equal(await S(), null, 'sold: over at once');
+  // every wallet of the account counts, and what is locked in our own locker, read on the network
+  const second = '0x' + '33'.repeat(20);
+  fam = () => [u, { id: 2, address: second }, { id: 3, address: null }, { id: 4, address: second }];
+  bal[owner] = 6_000n * E;
+  bal[second] = 4_000n * E;
+  assert.equal(await fee(), 0.003, 'two wallets together, each counted once');
+  multi = false;
+  assert.equal(await fee(), 0.003, 'a network without the public tool: one by one');
+  multi = true;
+  const lock = (to, amount, claimed, token = T) => ({
+    token,
+    from: 1,
+    parts: 0,
+    to,
+    until: 2,
+    fixedTo: false,
+    amount,
+    claimed,
+    by: owner,
+    made: 1,
+    first: 0,
+  });
+  held[7] = lock(owner, 41_000n * E, 1_000n * E);
+  held[8] = lock(vault, 900_000n * E, 0n);
+  held[9] = lock(owner, 900_000n * E, 0n, '0x' + '55'.repeat(20));
+  locks = [7, 8, 9].map((id) => ({ contract: BOX, id }));
+  assert.equal(await fee(), 0.001, 'what is still locked counts; what was given to someone else, or is another token, does not');
+  locks = [];
+  // the 30 seconds, a lost network, a reading that must be fresh
   bal[owner] = 100_000n * E;
-  assert.equal((await S()).fee, null, 'all to start again');
-  // the 30 seconds, a lost network
-  t += 25 * hour;
   assert.equal(await fee(), 0);
   const n = asked;
   await h.status(u);
   assert.equal(asked, n, 'kept 30 seconds');
+  assert.equal(await h.level(u), 3);
+  assert.ok(asked > n, 'money depends on it: read again');
   down = true;
   t += 50 * 60_000;
   assert.equal((await h.status(u)).fee, 0, 'network lost: still true for a while');
+  await assert.rejects(h.level(u));
+  await assert.rejects(h.has([owner], 1, true));
   t += 11 * 60_000;
   assert.equal(await h.status(u), null);
   down = false;
-  assert.equal(await fee(), 0, 'a silence of the network does not cost the 24 hours');
-  // the sweep: starts the clock of people who never open the site, and sees a sale nobody else would see
-  const o2 = '0x' + '33'.repeat(20);
-  list = [
-    u,
-    { id: 2, address: o2 },
-    ...Array.from({ length: 230 }, (_, i) => ({ id: 100 + i, address: '0x' + (i + 4096).toString(16).padStart(40, '0') })),
-    { id: 3, address: null },
-  ];
-  bal[o2] = 60_000n * E;
-  assert.equal(await h.sweep(), 2, 'only those who have some are read one by one');
-  t += 25 * hour;
-  const u2 = list[1];
-  assert.equal((await h.status(u2)).fee, 0.001, 'counted since the sweep');
-  bal[o2] = 0n;
-  await h.sweep();
-  bal[o2] = 60_000n * E;
-  t += 31_000;
-  assert.equal((await h.status(u2)).fee, null, 'lent for a moment: seen');
-  down = true;
-  assert.equal(await h.sweep(), 0);
-  down = false;
+  assert.equal(await fee(), 0);
+  assert.equal(await h.has([owner], 100_000, true), true);
+  assert.equal(await h.has([owner], 100_001, true), false);
+  assert.equal(await h.has([], 0), false);
+  assert.equal(await mk(null, chainCall, null).status(u), null);
+  assert.equal(await mk(null, chainCall, null).level(u), -1);
+  assert.equal(await mk(null, chainCall, null).has([owner], 1), false);
   // Solana: several accounts of the token
   const M = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v';
   const O = 'So11111111111111111111111111111111111111112';
   let l = [];
-  const le = (x) => {
-    const b = Buffer.alloc(8);
-    b.writeBigUInt64LE(x);
-    return [b.toString('base64'), 'base64'];
-  };
-  const sol = mk(H.settings({ HOLDER_TOKEN: `501:${M}` }), async (c, m, p) =>
-    m === 'getAccountInfo'
-      ? { value: { owner: 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA' } }
-      : m === 'getMultipleAccounts'
-        ? { value: p[0].map((a, i) => (i ? { data: le(0n) } : { data: le(5n) })) }
-        : { value: l.map((amount) => ({ account: { data: { parsed: { info: { tokenAmount: { amount, decimals: 6 } } } } } })) }
-  );
+  fam = (x) => [x];
+  const sol = mk(H.settings({ HOLDER_TOKEN: `501:${M}` }), async () => ({
+    value: l.map((amount) => ({ account: { data: { parsed: { info: { tokenAmount: { amount, decimals: 6 } } } } } })),
+  }));
   const su = { id: 7, sol_address: O };
   assert.equal(await sol.status({ id: 8, address: owner }), null, 'no Solana address');
   assert.equal(await sol.status(su), null);
   l = ['400000', '9999600000'];
   t += 31_000;
-  assert.equal((await sol.status(su)).next.fee, 0.003, 'two accounts of the token');
-  list = [
-    { id: 9, sol_address: O },
-    { id: 10, sol_address: M },
-  ];
-  assert.equal(await sol.sweep(), 1, 'only the account that has some is read');
-  // kept in the database: a restart does not start again, another token does
-  const { DatabaseSync } = require('node:sqlite');
-  const db = new DatabaseSync(':memory:');
-  db.exec('PRAGMA foreign_keys = ON; CREATE TABLE users (id INTEGER PRIMARY KEY); INSERT INTO users VALUES (1)');
-  list = [];
-  bal[owner] = 10_000n * E;
-  await mk(rule, chainCall, null, H.dbStore(db, rule)).status(u);
-  t += 25 * hour;
-  assert.equal((await mk(rule, chainCall, null, H.dbStore(db, rule)).status(u)).fee, 0.003);
-  await mk(rule, chainCall, null, H.dbStore(db, rule)).status({ id: 55, address: owner });
-  assert.deepEqual(H.dbStore(db, rule).ids(), [1], 'an account deleted meanwhile leaves nothing');
-  assert.deepEqual(H.dbStore(db, { ...rule, address: owner }).ids(), []);
-  await mk(rule, chainCall, null, H.dbStore(db, rule)).status(u);
-  db.exec('DELETE FROM users');
-  assert.deepEqual(H.dbStore(db, rule).ids(), []);
+  assert.equal((await sol.status(su)).fee, 0.003, 'two accounts of the token');
 });
 test('platform token: the quote is asked with the fee of the step, and the page is told', async () => {
   const W = (n) => '0x' + BigInt(n).toString(16).padStart(64, '0');
@@ -689,30 +702,21 @@ test('platform token: the quote is asked with the fee of the step, and the page 
     const sent = lastQuery.fee;
     const c = await G('/api/trade/config');
     assert.equal(c.fee, q.fortWalletFee);
-    return [
-      q.fortWalletFee,
-      sent === undefined ? 0 : Number(sent),
-      q.holder && q.holder.fee,
-      q.holder && q.holder.next && q.holder.next.fee,
-    ];
+    return [q.fortWalletFee, sent === undefined ? 0 : Number(sent), q.holder && q.holder.fee];
   };
   try {
-    assert.deepEqual(await see(), [0.005, 0.005, null, null]);
+    assert.deepEqual(await see(), [0.005, 0.005, null]);
     have = 99_999_999_999n;
-    assert.deepEqual(await see(), [0.005, 0.005, null, null], 'just under 100,000 tokens');
+    assert.deepEqual(await see(), [0.005, 0.005, null], 'just under 100,000 tokens');
     have += 1n;
-    assert.deepEqual(await see(), [0.005, 0.005, null, 0.004], 'held for less than 24 hours: the ordinary fee');
-    t += 86_400_000;
-    assert.deepEqual(await see(), [0.004, 0.004, 0.004, null]);
+    assert.deepEqual(await see(), [0.004, 0.004, 0.004], 'at once');
     for (const [n, f] of [
       [1_000_000, 0.003],
       [5_000_000, 0.001],
       [10_000_000, 0],
     ]) {
       have = BigInt(n) * 1_000_000n;
-      await see();
-      t += 86_400_000;
-      assert.deepEqual(await see(), [f, f, f, null]);
+      assert.deepEqual(await see(), [f, f, f]);
     }
   } finally {
     s.srv.close();
@@ -772,7 +776,7 @@ test('the transaction itself is read: a hacked route service cannot redirect, ov
   assert.match(run({ toChain: 42161 }, { data: fake }).bad, /not a bridge/);
 });
 test('a refused route is replaced once by another one, else nothing is offered', async () => {
-  const s = await start();
+  const s = await start({ quoteCacheMs: 15_000 });
   try {
     let n = 0;
     const THIEF = '0x' + 'bb'.repeat(20);
@@ -792,6 +796,33 @@ test('a refused route is replaced once by another one, else nothing is offered',
     r = await s.get(quoteUrl({ fromAmount: '2000000' }));
     assert.equal(r.status, 502);
     assert.match((await r.json()).error, /another address/);
+    // an exchange that answers for another amount (seen for real on Solana, 31 December 2026): the next one is asked, and what it said is kept for the next look
+    n = 0;
+    tamper = (x) => {
+      n += 1;
+      if (!lastQuery.denyExchanges) {
+        x.action.fromAmount = '2999999';
+        x.estimate.fromAmount = '2999999';
+      }
+      return x;
+    };
+    r = await s.get(quoteUrl({ fromAmount: '3000000' }));
+    assert.equal(r.status, 200);
+    assert.equal((await r.json()).quote.action.fromAmount, '3000000');
+    assert.equal(n, 2);
+    r = await s.get(quoteUrl({ fromAmount: '3000000' }));
+    assert.equal(r.status, 200);
+    assert.equal(n, 2, 'not asked again');
+    n = 0;
+    tamper = (x) => {
+      n += 1;
+      x.action.fromAmount = '1';
+      return x;
+    };
+    r = await s.get(quoteUrl({ fromAmount: '4000000' }));
+    assert.equal(r.status, 502);
+    assert.match((await r.json()).error, /another amount/);
+    assert.equal(n, 2, 'and never more than twice');
   } finally {
     tamper = (x) => x;
     s.srv.close();

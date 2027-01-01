@@ -16,18 +16,29 @@
       exact.set(k, v);
       continue;
     }
-    const names = [];
-    const re = k
-      .split(/(\{\d\})/)
-      .map((p) => {
-        const m = /^\{(\d)\}$/.exec(p);
-        if (!m) return esc(p);
-        names.push(m[1]);
-        return '([\\s\\S]*?)';
-      })
-      .join('');
-    pats.push({ re: new RegExp(`^${re}$`), names, v, n: k.replace(/\{\d\}/g, '').length });
+    // a sentence with holes: it is looked for by its longest piece, and read by a pattern that is made the first time that the piece is found
+    let c = '';
+    for (const p of k.split(/\{\d\}/)) if (p.length > c.length) c = p;
+    pats.push({ k, v, c, re: null, names: null, n: k.replace(/\{\d\}/g, '').length });
   }
+  const read = (p, x) => {
+    if (!x.includes(p.c)) return null;
+    if (!p.re) {
+      p.names = [];
+      p.re = new RegExp(
+        `^${p.k
+          .split(/(\{\d\})/)
+          .map((q) => {
+            const m = /^\{(\d)\}$/.exec(q);
+            if (!m) return esc(q);
+            p.names.push(m[1]);
+            return '([\\s\\S]*?)';
+          })
+          .join('')}$`
+      );
+    }
+    return p.re.exec(x);
+  };
   pats.sort((a, b) => b.n - a.n); // the most precise sentence first
   function t(s, deep = 0) {
     const x = s.trim();
@@ -37,7 +48,7 @@
     let r = exact.get(x);
     if (r === undefined && deep < 4 && x.length < 900)
       for (const p of pats) {
-        const m = p.re.exec(x);
+        const m = read(p, x);
         if (!m) continue;
         const g = {};
         p.names.forEach((n, i) => {

@@ -5,20 +5,63 @@
   // only this one fixed destination: an address given in the link is never followed
   const next = new URLSearchParams(location.search).get('next') || '';
   const pay = (next.match(/^pay-([2-9A-HJ-NP-Za-km-z]{16})$/) || [])[1];
-  const pocket = (next.match(/^pocket-([2-9A-HJ-NP-Za-km-z]{16})$/) || [])[1]; // a request to pay, or a shared pocket: only its number
+  const pocket = (next.match(/^pocket-([2-9A-HJ-NP-Za-km-z]{16})$/) || [])[1];
+  const claim = (next.match(/^claim-([2-9A-HJ-NP-Za-km-z]{16})$/) || [])[1];
+  const pact = (next.match(/^pact-([2-9A-HJ-NP-Za-km-z]{16})$/) || [])[1]; // a request to pay, a shared pocket or a pact: only its number
+  const mk = next === 'market' ? [] : next.match(/^market-([a-z0-9]{2,20})-([0-9A-Za-z]{32,44})$/); // the page of a token, by its network and its address
+  const sale = next.match(/^sale(?:-(\d{1,12}))?$/); // Fort Sale, or one of its sales
+  const agent = next.match(/^agent(?:s|-([2-9A-HJ-NP-Za-km-z]{16}))$/); // the agents, or one that waits for an answer
   const enter = () => {
     location.href =
       next === 'connect'
-        ? '/app/connect'
+        ? `/app/connect${/^#wc=[\w.~%=&+:/-]{1,900}$/.test(location.hash) ? location.hash : ''}`
         : next === 'token'
           ? '/app/token'
-          : pay
-            ? `/app/send?ask=${pay}`
-            : pocket
-              ? `/app/pockets?p=${pocket}`
-              : '/app';
+          : next === 'locks'
+            ? '/app/locks'
+            : next === 'launch'
+              ? '/app/launch'
+              : agent
+                ? `/app/agents${agent[1] ? `/connect?r=${agent[1]}` : ''}`
+                : sale
+                  ? `/app/sale${sale[1] ? `?n=${sale[1]}` : ''}`
+                  : next === 'bots'
+                    ? '/app/bots'
+                    : next === 'bet'
+                      ? '/app/bet'
+                      : next === 'world'
+                        ? '/app/world'
+                        : next === 'perps'
+                          ? '/app/perps'
+                          : next === 'share'
+                            ? '/app/claim#sale'
+                            : mk
+                              ? `/app/market${mk[1] ? `/${mk[1]}/${mk[2]}` : ''}`
+                              : pay
+                                ? `/app/send?ask=${pay}`
+                                : pocket
+                                  ? `/app/pockets?p=${pocket}`
+                                  : pact
+                                    ? `/app/pacts?p=${pact}`
+                                    : claim
+                                      ? `/claim/${claim}`
+                                      : '/app';
   };
-  if (pay || pocket || next === 'token')
+  if (
+    pay ||
+    pocket ||
+    pact ||
+    claim ||
+    mk ||
+    next === 'token' ||
+    next === 'locks' ||
+    next === 'launch' ||
+    sale ||
+    agent ||
+    next === 'bet' ||
+    next === 'world' ||
+    next === 'perps'
+  )
     document.querySelectorAll('a[href="/signup"]').forEach((a) => {
       a.href = `/signup?next=${next}`;
     });

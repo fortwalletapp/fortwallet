@@ -79,6 +79,25 @@
     rules
   );
 
+  const drops = window.FWDrops({
+    net,
+    el,
+    link,
+    when,
+    ok,
+    oops,
+    signBox: (...a) => signBox(...a),
+    sendEvm: (...a) => sendEvm(...a),
+    allow: (...a) => allow(...a),
+    contract,
+    me: () => me,
+    st: () => st,
+    reload: () => refresh(),
+    free: () => {
+      busy = false;
+    },
+  }); // the envelopes (xpay-drops.js)
+
   // ---- signing ----
   /** a password field (or the 5-minute unlock) and one button */
   function signBox(label, run, { danger, extra, id } = {}) {
@@ -286,11 +305,13 @@
 
   // ---- what a tweet prepared ----
   const WHY = {
+    twin: 'This name looks like someone else you know, so we ask you first.',
     words: 'Some words of your tweet may change its meaning, so we ask you first.',
     late: 'Your tweet was read late, so we ask you first.',
     moved: 'This X account was linked to another wallet two days ago or less, so we ask you first.',
     many: 'You reached 30 payments without confirmation today, so we ask you first.',
     place: 'You have not allowed payments without confirmation for this coin or this network.',
+    door: 'Your free payments by tweet are used, so we ask you first.',
     thread: 'Our name was already in that conversation, so we were not sure this was an order.',
     silent: 'The network did not answer in time, so we ask you first.',
     paused: 'Payments without confirmation are paused.',
@@ -338,6 +359,52 @@
         });
       }
   }
+  // a name that looks like somebody else's, and a first payment: said before the button (lib/xpay/twins.js)
+  const month = (t) => new Date(t).toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
+  const TWIN = {
+    paid: (a, t) =>
+      `Careful: @${a} is not @${t.handle}, whom you paid on ${when(t.at)}. The two names look the same, but they are two different X accounts.`,
+    got: (a, t) =>
+      `Careful: @${a} is not @${t.handle}, who paid you on ${when(t.at)}. The two names look the same, but they are two different X accounts.`,
+    me: (a, t) => `Careful: @${a} is not your own X account, @${t.handle}. The two names look the same.`,
+    us: (a, t) => `Careful: @${a} is not our account, @${t.handle}. The two names look the same.`,
+  };
+  function face(p, w) {
+    if (w.twin) return el('p', 'note-box small x-warn x-twin', TWIN[w.twin.how](p.handle, w.twin));
+    if (!w.first) return null;
+    const young = w.since && Date.now() - w.since < 30 * DAY;
+    const b = el('div', `note-box small x-new${young ? ' x-warn' : ''}`);
+    b.append(el('strong', '', 'First payment to this person.'));
+    const l = el('ul');
+    const li = (...x) => {
+      const e = el('li');
+      e.append(...x);
+      l.append(e);
+    };
+    if (w.name) li(el('span', '', 'Name shown on X:'), ' ', Object.assign(el('b', '', w.name), { translate: false }));
+    if (w.renamed) li(el('span', '', `This X account is now called @${w.renamed}.`));
+    if (w.since)
+      li(
+        el(
+          'span',
+          '',
+          young
+            ? `This X account is new: it was opened on ${new Date(w.since).toLocaleDateString(undefined, { dateStyle: 'medium' })}.`
+            : `On X since ${month(w.since)}`
+        )
+      );
+    if (w.followers !== undefined && w.followers !== null)
+      li(el('span', '', w.followers === 1 ? '1 follower' : `${w.followers.toLocaleString()} followers`));
+    if (l.children.length) b.append(l);
+    const q = el('p');
+    q.append(
+      link(`https://x.com/i/user/${p.xId}`, 'Open the profile', ''),
+      document.createTextNode(' '),
+      el('span', '', 'and check that it is the right person.')
+    );
+    b.append(q);
+    return b;
+  }
   async function card(c, p, pick) {
     if (!c.children.length) c.append(el('p', 'muted', 'Checking your balances…'));
     const r = await api('GET', `/api/x/pay/${p.ref}`);
@@ -376,6 +443,9 @@
           `Careful: @${p.handle} was linked to another wallet on ${when(r.moved)}. If you did not expect it, ask them another way first: their X account may be hacked.`
         )
       );
+    const who = r.who || {};
+    const seen = face(p, who);
+    if (seen) c.append(seen);
     const wait = r.until ? new Date(r.until).toLocaleTimeString(undefined, { timeStyle: 'short' }) : null;
     const no = el('button', 'btn btn-ghost', 'Refuse');
     no.type = 'button';
@@ -472,10 +542,19 @@
       l.append(tick, el('span', '', 'This is a large payment. I checked the amount and the person.'));
       c.append(l);
     }
+    let sure = null;
+    if (who.twin) {
+      const l = el('label', 'check x-sure');
+      sure = el('input');
+      sure.type = 'checkbox';
+      l.append(sure, el('span', '', `I opened the profile: @${p.handle} is the person I want to pay.`));
+      c.append(l);
+    }
     c.append(
       signBox(
         'Confirm and send',
         async (wal, say) => {
+          if (sure && !sure.checked) throw new Error('Tick the box first: this name looks like another one.');
           if (tick && !tick.checked) throw new Error('Tick the box first: this is a large payment.');
           say('Sending…');
           if (w.chainId === SOL) await sendSol(wal, w, p.ref);
@@ -1320,7 +1399,7 @@
     $('#x-link').hidden = !!l;
     $('#x-link-btn').disabled = !st.running;
     $('#x-sample').hidden = !!l;
-    for (const i of ['#x-write', '#x-mode', '#x-me']) $(i).hidden = !l;
+    for (const i of ['#x-write', '#d-write', '#x-mode', '#x-me']) $(i).hidden = !l;
     if (!l && !leftOver) {
       leftOver = true;
       loadAutos().catch(() => {
@@ -1352,6 +1431,7 @@
       await drawAsk();
       drawClaims();
       drawList();
+      await drops.draw(l);
     }
     root.dataset.ready = '1';
   }
@@ -1427,12 +1507,9 @@
       .catch(() => {});
     await refresh();
     if (location.hash === '#claims' && !$('#claims').hidden) $('#claims').scrollIntoView();
-    setInterval(() => {
-      if (
-        !document.hidden &&
-        !busy &&
-        !(document.activeElement && document.activeElement.type === 'password' && document.activeElement.value)
-      )
+    if (location.hash === '#drops' && !$('#drops').hidden) $('#drops').scrollIntoView();
+    FW.every(() => {
+      if (!busy && !(document.activeElement && document.activeElement.type === 'password' && document.activeElement.value))
         refresh().catch(() => {});
     }, 8000);
   })().catch((e) => {

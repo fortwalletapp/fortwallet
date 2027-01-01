@@ -1,0 +1,19 @@
+What one rides in Fort City: where the models come from, and under which licence.
+
+HORSE (horse.bin, horse.webp, horse-n.webp, horse-ns.webp)
+  "Arabian Horse (Rigged)" by Grab3D, https://grab3d.com/
+  Licence: CC0 1.0 Universal (public domain dedication), https://creativecommons.org/publicdomain/zero/1.0/
+  Its author says that the first shape was made with the help of an AI, then reworked by hand.
+  Changed here: fewer points, a new unfolding of the picture, the relief kept in a picture, its gestures in numbers. The saddle, the bridle and the reins were drawn for Fort Wallet.
+
+SPORTS CAR (car.bin, car-s.bin)
+  "Car Concept" by Eric Chadwick, (c) 2024 Darmstadt Graphics Group GmbH, https://github.com/KhronosGroup/glTF-Sample-Assets/tree/main/Models/CarConcept
+  Licence: Creative Commons Attribution 4.0 International, https://creativecommons.org/licenses/by/4.0/
+  The first model, "Free Concept Car 004 - public domain (CC0)", is by Unity Fan.
+  Changed here: fewer points, no picture, other colours, the front wheels straight, no number plate, none of the logos of the original, the shield of Fort Wallet on the bonnet.
+  It is not a car of any maker.
+
+HELICOPTER (copter.bin, copter-s.bin)
+  Drawn for Fort Wallet, by a program (tools/world/mounts/copter.py). It is not a helicopter of any maker.
+
+The pictures see-*.webp show the three of them, and the coin of Fort City.

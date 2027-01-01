@@ -155,7 +155,11 @@
       all.signed = { at: r.at, text: r.text, signature: r.signature };
       $('#pk-terms-pass').value = '';
       terms();
-      (document.querySelector('#pk-you .pk') || $('#pk-new')).scrollIntoView({ block: 'start', behavior: 'smooth' });
+      document.dispatchEvent(new Event('fw-pocket-terms'));
+      (document.querySelector('#pk-you .pk') || ($('#pk-kinds') && !$('#pk-kinds').hidden ? $('#pk-kinds') : $('#pk-new'))).scrollIntoView({
+        block: 'start',
+        behavior: 'smooth',
+      });
     } catch (x) {
       err.textContent = x.shortMessage || x.message;
     }
@@ -375,9 +379,11 @@
       el(
         'p',
         'small muted',
-        now.self
-          ? `${p.terms && p.terms.why ? p.terms.why : 'The money set aside for the network fees is used up.'} You can still take your money: your wallet then pays the network fee itself.`
-          : 'No network fee for you: the pocket pays it.'
+        now.self && p.own
+          ? 'For this token, your wallet pays the network fee itself: keep a little of the coin of the network in it.'
+          : now.self
+            ? `${p.terms && p.terms.why ? p.terms.why : 'The money set aside for the network fees is used up.'} You can still take your money: your wallet then pays the network fee itself.`
+            : 'No network fee for you: the pocket pays it.'
       )
     );
     if (n > 1 && !now.self && !p.sol)
@@ -391,14 +397,11 @@
     other.addEventListener('click', () => {
       if (inputs.size) return;
       for (const { w, raw } of now.plan) {
-        const l = el('label', 'field pk-amount');
         const i = el('input');
-        i.type = 'text';
-        i.inputMode = 'decimal';
-        i.autocomplete = 'off';
         i.value = plain(raw, p.decimals);
         i.setAttribute('aria-label', `Amount for ${kind(w)}`);
-        l.append(el('span', 'sr-only', 'Amount'), i);
+        const l = FW.amountBox(i, { label: 'Amount', unit: document.createTextNode(p.symbol), small: true });
+        l.classList.add('pk-amount');
         spots.get(w).append(l);
         inputs.set(w, i);
       }
@@ -762,13 +765,9 @@
         return;
       }
       form.dataset.kind = 'more';
-      const l = el('label', 'field');
       const i = el('input');
-      i.type = 'text';
-      i.inputMode = 'decimal';
-      i.autocomplete = 'off';
       if (missing > 0n) i.value = plain(missing, p.decimals);
-      l.append(el('span', '', `How much ${p.symbol} to add`), i);
+      const l = FW.amountBox(i, { label: `How much ${p.symbol} to add`, unit: document.createTextNode(p.symbol), small: true });
       const pass = secret();
       const b = btn('Add it', 'btn-safe', () => {
         if (first()) return;
@@ -787,7 +786,7 @@
           async () => {
             if (all.most !== null) {
               const t = await api('GET', `/api/pockets/terms?chain=${p.chainId}&token=${p.token}`);
-              if (Number(plain(raw + BigInt(p.held ?? 0), p.decimals)) * t.usd > all.most)
+              if (Number(plain(raw + BigInt(p.held ?? 0), p.decimals)) * (t.usd || 0) > all.most)
                 throw new Error(`During the test, a pocket holds ${usd(all.most)} at most.`);
             }
             if (p.sol) return SP.add(p, raw);
@@ -842,10 +841,27 @@
       label: li.querySelector('.pr-n').value.trim(),
     }));
   const net = () => all.networks.find((n) => n.chainId === Number($('#pk-net').value)) || all.networks[0];
-  const money = () => net().money.find((m) => m.token === $('#pk-money').value) || net().money[0];
-  let price = null;
+  let bag = new Map();
+  /* the other tokens of this wallet, by network: any of them can go in a pocket */ /* our own token comes right after the money of the network, also when this wallet has none of it yet */ const pinned =
+    () => {
+      const o = net().ours;
+      if (!o) return [];
+      const m =
+        (bag.get(net().chainId) || []).find((x) => same(x.token, o.token)) || (o.none = o.none || { ...o, balance: '0', any: true });
+      m.ours = true;
+      return [m];
+    };
+  const extra = () =>
+    (bag.get(net().chainId) || []).filter(
+      (x) => !net().money.some((m) => same(m.token, x.token)) && !(net().ours && same(net().ours.token, x.token))
+    );
+  const moneyList = () => [...net().money, ...pinned(), ...extra()];
+  const money = () => moneyList().find((m) => m.token === $('#pk-money').value) || net().money[0];
+  const own2 = () => !!(price && price.own);
+  /* a token that the pocket cannot pay the network with */ let price = null;
   let plan = null;
   let typed = false;
+  let value = () => {}; /* writes what the amount is worth again */
   const hint = () => (net() && net().sol ? 'Solana address' : '0x…');
   function row(address = '', amount = '', label = '') {
     const li = el('li');
@@ -936,7 +952,10 @@
   // what opening one costs: dollars, or less in our own token. The choice of the person stays while the price moves; without one, of several dollars, those that they have
   let wanted2 = null;
   let purse = new Map();
-  const fare = () => (price && price.price) || { usd: 0, ways: [] };
+  const fare = () => {
+    const p = price && price.price;
+    return p ? (p.ticket ? { ...p, ways: [] } : p) : { usd: 0, ways: [] };
+  };
   const chosen = () => {
     const l = fare().ways;
     const m = money();
@@ -952,6 +971,13 @@
   function prices() {
     const c = fare();
     $('#pk-cost').hidden = !c.ways.length;
+    FW.payElse($('#pk-cost'), {
+      what: c.counter,
+      title: 'Pay for one pocket',
+      ticket: c.ticket,
+      fort: (c.ways.find((w) => w.ours) || {}).symbol ? '' : c.symbol ? `$${c.symbol}` : '',
+      done: load,
+    });
     if (!c.ways.length) return;
     const ul = $('#pk-ways');
     const line = (id, top, text, badge, state) => {
@@ -1048,6 +1074,7 @@
   function sum() {
     // the money needed, said under the field; written in it until someone types something else
     known();
+    value();
     const m = money();
     const l = rows().map((r) => raw(r.amount, m));
     const next = price && price.deposit ? price.feeMost : null;
@@ -1056,10 +1083,12 @@
     const good = l.filter((x) => x !== null);
     const need = P.need(good, fee);
     if (!typed) $('#pk-amount').value = good.length ? plain(need, m.decimals) : '';
-    const v = (x) => (price ? ` (${usd(Number(plain(x, m.decimals)) * price.usd)})` : '');
+    const v = (x) => (price && price.usd ? ` (${usd(Number(plain(x, m.decimals)) * price.usd)})` : '');
     $('#pk-sum').textContent = !good.length
       ? ''
-      : `${fmtUnits(need, m.decimals, 6)} ${m.symbol}${v(need)} so that everyone can take their maximum. ${fmtUnits(fee * BigInt(good.length), m.decimals, 6)} ${m.symbol} of it is for their network fees: what is not used stays yours.`;
+      : own2()
+        ? `${fmtUnits(need, m.decimals, 6)} ${m.symbol}${v(need)} so that everyone can take their maximum. With this token, each wallet pays the network fee itself, in ${net().money[0].symbol}.`
+        : `${fmtUnits(need, m.decimals, 6)} ${m.symbol}${v(need)} so that everyone can take their maximum. ${fmtUnits(fee * BigInt(good.length), m.decimals, 6)} ${m.symbol} of it is for their network fees: what is not used stays yours.`;
     if (good.length && next !== null) {
       const n = BigInt(good.length);
       const keep = BigInt(price.deposit.base) + BigInt(price.deposit.each) * n;
@@ -1076,19 +1105,38 @@
     const n = net();
     const m = money();
     $('#pk-amount-label').textContent = `What you put in (${m.symbol})`;
+    for (const id of ['#pk-unit', '#pk-unit2']) FW.amountUnit($(id), m.symbol, n.sol ? 501 : n.chainId, m.token);
     price = null;
     sum();
+    const no = $('#pk-none');
+    no.hidden = !(m.ours && m.balance === '0');
+    if (!no.hidden) {
+      const a = el('a', '', 'Buy some');
+      a.href = '/app/token';
+      no.replaceChildren(el('span', '', `You have no $${m.symbol} in this wallet yet.`), ' ', a);
+    }
     try {
       const t = await api('GET', `/api/pockets/terms?chain=${n.chainId}&token=${m.token}`);
       if (money() === m) {
         price = t;
+        known2(m, t);
         wealth().catch(() => {});
       }
     } catch (x) {
-      $('#pk-error').textContent = x.message;
+      if (money() === m) $('#pk-error').textContent = x.message;
     }
     sum();
   }
+  /** what the network says of this token counts, not what a list says */ function known2(m, t) {
+    if (!t.coin) return;
+    Object.assign(m, { symbol: t.coin.symbol, decimals: t.coin.decimals, tp: t.coin.tp || 0, known: true });
+    const o = [...$('#pk-money').options].find((x) => x.value === m.token);
+    if (o && m.balance) o.textContent = label2(m);
+    $('#pk-amount-label').textContent = `What you put in (${m.symbol})`;
+    for (const id of ['#pk-unit', '#pk-unit2']) FW.amountUnit($(id), m.symbol, net().sol ? 501 : net().chainId, m.token);
+  }
+  /** a token that no list knows is shown by its address, until the network has said its name */ const label2 = (m) =>
+    `${m.known === false ? short(m.token) : m.ours ? `$${m.symbol}` : m.symbol} · ${fmtUnits(BigInt(m.balance), m.decimals, 6)}`;
   function nets() {
     $('#pk-net').replaceChildren(
       ...all.networks.map((n) => {
@@ -1102,27 +1150,70 @@
   function moneys() {
     for (const r of rows()) r.li.querySelector('.pr-a').placeholder = hint();
     $('#pk-paste').placeholder = net().sol ? 'Solana address  20  Marie' : '0x…  20  Marie';
-    $('#pk-money').replaceChildren(
-      ...net().money.map((m) => {
-        const o = el('option', '', m.symbol);
-        o.value = m.token;
-        return o;
-      })
-    );
+    fill();
     load().catch(() => {});
+  }
+  function fill() {
+    const was = $('#pk-money').value;
+    const line = (m, text) => {
+      const o = el('option', '', text);
+      o.value = m.token;
+      o.translate = false;
+      return o;
+    };
+    const l = [...net().money.map((m) => line(m, m.symbol)), ...pinned().map((m) => line(m, label2(m)))];
+    const more = extra();
+    if (more.length) {
+      const g = el('optgroup');
+      g.label = 'Other tokens of this wallet';
+      g.append(...more.map((m) => line(m, label2(m))));
+      l.push(g);
+    }
+    $('#pk-money').replaceChildren(...l);
+    if (moneyList().some((m) => m.token === was)) $('#pk-money').value = was;
+  }
+  /** the tokens of this wallet, by network: the ones worth the most first */ function sort(r, whole = true) {
+    const was = bag;
+    if (whole) bag = new Map();
+    for (const c of (r && r.chains) || []) {
+      const old = new Map((was.get(c.chainId) || []).map((m) => [m.token, m]));
+      const l = c.assets
+        .filter((a) => a.token && BigInt(a.balance || 0) > 0n)
+        .map((a) => ({
+          token: a.token,
+          symbol: a.symbol,
+          name: a.name,
+          decimals: a.decimals,
+          balance: a.balance,
+          any: true,
+          known: a.symbol !== 'Unknown token',
+          worth: a.usd ? (Number(a.balance) / 10 ** a.decimals) * a.usd : 0,
+        }))
+        .map((n) => {
+          const o = old.get(n.token);
+          if (!o) return n;
+          /* the same object when it was already there: what was read about it stays */ o.balance = n.balance;
+          o.worth = n.worth;
+          return o;
+        });
+      l.sort((a, b) => b.worth - a.worth);
+      bag.set(c.chainId, l);
+    }
+  }
+  async function owned(how = '') {
+    const r = await api('GET', `/api/portfolio${how}`).catch(() => null);
+    if (!r || !all.networks.length) return;
+    const was = $('#pk-money').value;
+    sort(r, !/only/.test(how));
+    fill();
+    if ($('#pk-money').value !== was) load().catch(() => {});
   }
   const step = (name) => {
     for (const s of ['form', 'review', 'work', 'done']) $(`#pk-${s}`).hidden = s !== name;
     $('#pk-new').scrollIntoView({ block: 'start', behavior: 'smooth' });
   };
   /** an address that starts and ends like one that this person knows, and is another one: the oldest trick */
-  const twin = (a) =>
-    [...book.recipients, ...people().map((p) => p.address)].find(
-      (k) =>
-        !same(k, a) &&
-        low(k).slice(net().sol ? 0 : 2, net().sol ? 4 : 6) === low(a).slice(net().sol ? 0 : 2, net().sol ? 4 : 6) &&
-        low(k).slice(-4) === low(a).slice(-4)
-    );
+  const twin = (a) => window.FW.alike.find(a, [...book.recipients, ...people().map((p) => p.address)]);
   async function examine() {
     // -> everything that will be signed, and what has to be said about it
     {
@@ -1130,6 +1221,7 @@
       const t = await api('GET', `/api/pockets/terms?chain=${net().chainId}&token=${m0.token}`).catch(() => null);
       if (t && money() === m0) {
         price = t;
+        known2(m0, t);
         prices();
       }
     } // the price of this very moment
@@ -1176,7 +1268,7 @@
           ? 'This amount can be read two ways (one, or one thousand). Write it without a comma.'
           : 'Write how much money you put in.'
       );
-    const worth = Number(plain(amount, m.decimals)) * price.usd;
+    const worth = Number(plain(amount, m.decimals)) * (price.usd || 0);
     if (all.most !== null && worth > all.most) throw new Error(`During the test, a pocket holds ${usd(all.most)} at most.`);
     const name = $('#pk-name').value.trim();
     if (name.length < 2) throw new Error('Write your name, so that people know who opened this pocket.');
@@ -1336,7 +1428,7 @@
     const { n, m, list, amount, feeMost, need, cost, backFrom, contracts, way, to, permits } = plan;
     const s = (x) => `${fmtUnits(x, m.decimals, 6)} ${m.symbol}`;
     const coinUsd = m.token === 'native' ? price.usd : null;
-    $('#pr-put').textContent = `${s(amount)} (${usd(Number(plain(amount, m.decimals)) * price.usd)})`;
+    $('#pr-put').textContent = `${s(amount)}${price.usd ? ` (${usd(Number(plain(amount, m.decimals)) * price.usd)})` : ''}`;
     $('#pr-net').textContent = n.name;
     $('#pr-cost-row').hidden = !way;
     if (way) {
@@ -1345,7 +1437,9 @@
     }
     $('#pr-fees').textContent = n.sol
       ? `${fmtUnits(plan.aside, 9, 6)} SOL at most, in all`
-      : `${s(feeMost * BigInt(list.length))} at most, in all`;
+      : own2()
+        ? 'Nothing: each wallet pays the network itself'
+        : `${s(feeMost * BigInt(list.length))} at most, in all`;
     $('#pr-back').textContent = backFrom ? `From ${day(backFrom * 1000)}` : 'At any time';
     const small = n.sol ? 9 : 18;
     $('#pr-fee').textContent =
@@ -1398,6 +1492,15 @@
             ),
           ]
         : []),
+      ...(own2()
+        ? [
+            check(
+              'info',
+              'Each wallet pays the network itself',
+              `With this token, the pocket cannot pay the network for them: the people on the list need a little ${n.money[0].symbol} in their wallet to take their share.`
+            ),
+          ]
+        : []),
       check('info', 'Fixed for good', 'Nobody can change the list or the maximums afterwards, not even you.'),
       check(
         'info',
@@ -1413,6 +1516,17 @@
             ),
           ]
         : []),
+      ...(price.coin && price.coin.fake
+        ? [
+            check(
+              'warn',
+              'This token has the name of a famous one, and is not that one',
+              'Look at its address before you put it in a pocket.'
+            ),
+          ]
+        : price.coin && !price.usd
+          ? [check('warn', 'This token has no price that we know', 'We cannot say what this pocket is worth.')]
+          : []),
       ...(plan.unseen || [])
         .filter((x) => !people().some((k) => same(k.address, x)))
         .map((x) =>
@@ -1484,7 +1598,13 @@
     };
     try {
       const labels = Object.fromEntries(plan.list.filter((x) => x.label).map((x) => [low(x.address), x.label]));
-      const words = { chainId: n.chainId, name: plan.name, note: plan.note, labels, pay: way ? { token: way.token, raw: way.raw } : null };
+      const words = {
+        chainId: n.chainId,
+        name: plan.name,
+        note: plan.note,
+        labels,
+        pay: way ? { token: way.token, raw: way.raw } : fare().ticket ? { ticket: true } : null,
+      };
       if (n.sol) {
         // one transaction: the price, the pocket, and the money in it
         const own = all.wallets.find((w) => w.solAddress === me.solAddress);
@@ -1622,7 +1742,10 @@
     typed = $('#pk-amount').value.trim() !== '';
     prices();
   });
-  $('#pk-net').addEventListener('change', moneys);
+  $('#pk-net').addEventListener('change', () => {
+    moneys();
+    owned(`?only=${net().chainId}&fresh=1`).catch(() => {});
+  });
   $('#pk-money').addEventListener('change', () => {
     typed = false;
     load().catch(() => {});
@@ -1657,6 +1780,17 @@
       }
       $('#pk-rows').replaceChildren(row());
       nets();
+      owned('?quick=1')
+        .then(() => owned())
+        .then(() => owned(`?only=${net().chainId}&fresh=1`))
+        .catch(() => {});
+      value = FW.amounts('#pk-amount', {
+        worth: (t) => {
+          const m2 = money();
+          const v = raw(t, m2.decimals);
+          return v && price && price.usd ? usd(Number(plain(v, m2.decimals)) * price.usd) : '';
+        },
+      });
     }
     $('#pk-root').dataset.ready = '1';
     if (wanted) {

@@ -15,7 +15,8 @@
     new Promise((y) => {
       setTimeout(y, ms);
     });
-  const TOKEN22 = 'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb';
+  const { TOKEN22 } = X;
+  const tpOf = (n) => (Number(n) === 22 ? TOKEN22 : TOKEN);
   const REST = 900_000n;
   const WORK = 260_000;
   const FEE = 5000n + BigInt((WORK * K.PRICE) / 1e6); // what a wallet keeps to stay open, and the network fee of an opening, in lamports
@@ -38,8 +39,8 @@
   }
   const bytes = (a) => Uint8Array.from(atob(a.data[0]), (c) => c.charCodeAt(0));
   const many = async (l) => (await rpc('getMultipleAccounts', [l, { encoding: 'base64', ...SURE }])).value;
-  const tokensIn = (a, mint) => {
-    const t = a && a.owner === TOKEN ? X.reading.token(bytes(a)) : null;
+  const tokensIn = (a, mint, tp = TOKEN) => {
+    const t = a && a.owner === tp ? X.reading.token(bytes(a)) : null;
     return t && t.mint === mint ? t.amount : 0n;
   };
   /** what this wallet has of a token, in its usual account */
@@ -83,24 +84,123 @@
     throw new Error('The network has not answered yet. Reload the page before you try again.');
   }
 
+  /** What this wallet has, enough of the token and of the dollars that an opening takes: else it says what is missing. -> [its lamports, the accounts of `more`] */
+  async function purse(o, pay, tp, more = []) {
+    const mint = mintOf(o.m.token);
+    const coin = mint === SYSTEM;
+    const say = (x, d) => FW.fmtUnits(x, d, 6);
+    const same = pay && pay.mint === mint;
+    const got = await many([o.me, coin ? o.me : X.ataOf(o.me, mint, tp), pay ? X.ataOf(o.me, pay.mint) : o.me, ...more]);
+    const inside = coin ? 0n : tokensIn(got[1], mint, tp);
+    const dollars = pay ? tokensIn(got[2], pay.mint) : 0n;
+    const want = o.amount + (same ? pay.amount : 0n);
+    if (!coin && inside < want)
+      throw new Error(
+        same
+          ? `You have ${say(inside, o.m.decimals)} ${o.m.symbol} on ${NAME}: not enough for this pocket and its price, ${say(want, o.m.decimals)} ${o.m.symbol} in all.`
+          : `You have ${say(inside, o.m.decimals)} ${o.m.symbol} on ${NAME}: not enough for this pocket.`
+      );
+    if (pay && !same && dollars < pay.amount)
+      throw new Error(
+        `You have ${say(dollars, 6)} ${o.way.symbol} on ${NAME}. Opening a pocket costs ${`${say(pay.amount, 6)} ${o.way.symbol}`}.`
+      );
+    return [BigInt(got[0] ? got[0].lamports : 0), got.slice(3)];
+  }
+  /** Tried on the network, before anything is signed */
+  async function trial(me, ixs) {
+    const m = X.compile({ payer: me, ixs, blockhash: await blockhash() });
+    const r = await rpc('simulateTransaction', [
+      X.assemble(m, {}).base64,
+      { encoding: 'base64', sigVerify: false, replaceRecentBlockhash: true, ...SURE },
+    ]);
+    if (!r || !r.value) throw new Error('The network did not answer. Try again in a moment.');
+    if (r.value.err) throw new Error('The network refuses this pocket. Check it, then try again.');
+  }
+  const saltOf = () => BigInt(`0x${[...crypto.getRandomValues(new Uint8Array(8))].map((x) => x.toString(16).padStart(2, '0')).join('')}`);
+  /** The same for a pocket to claim from. o: { program, till, me, m, amount, most, from, backFrom, key, salt, way, to, terms } -> { build(key), cost, deposit } */
+  async function examineClaim(o) {
+    const mint = mintOf(o.m.token);
+    const coin = mint === SYSTEM;
+    const tp = tpOf(o.m.tp);
+    const pay = o.way ? { mint: o.way.token, amount: BigInt(o.way.raw), to: o.to } : null;
+    const [have] = await purse(o, pay, tp);
+    const deposit = BigInt(o.terms.deposit);
+    const shop = !coin && o.terms.shop ? BigInt(o.terms.account) : 0n;
+    /* our own account for this token, opened with the first pocket of it: else the 0.25 % would stay in the pocket */ const sol =
+      deposit + shop + (coin ? o.amount : 0n) + FEE;
+    if (have < sol + REST)
+      throw new Error(`You need ${FW.fmtUnits(sol + REST, 9, 6)} SOL on Solana for this pocket, and you have ${FW.fmtUnits(have, 9, 6)}.`);
+    const build = (key) =>
+      K.openingClaim(o.program, {
+        owner: o.me,
+        salt: o.salt,
+        mint,
+        backFrom: o.backFrom,
+        from: o.from,
+        most: o.most,
+        key: key || null,
+        till: o.till,
+        amount: o.amount,
+        price: pay,
+        shop: !!o.terms.shop,
+        units: WORK,
+        tp,
+        decimals: o.m.decimals,
+      }).ixs;
+    await trial(o.me, build(o.key));
+    return { build, cost: FEE + shop, deposit };
+  }
+  /** Somebody claims: their wallet signs and pays, with the key of the link beside it. p: the pocket as the server just read it; secret: the 32 bytes of the link, or null */
+  async function claim(p, key, raw, secret) {
+    const mint = mintOf(p.token);
+    const link = secret ? { secret, address: X.addressOf(secret) } : null;
+    const ixs = K.claiming(p.factory, {
+      wallet: key.address,
+      pocket: p.address,
+      mint,
+      key: link && link.address,
+      till: p.till,
+      amount: raw,
+      tp: tpOf(p.tp),
+    });
+    const [a, t] = await many([key.address, mint === SYSTEM ? key.address : X.ataOf(key.address, mint, tpOf(p.tp))]);
+    const c = p.costs || { receipt: '1100000', account: '2100000' };
+    const need = 5000n * (link ? 2n : 1n) + 6000n + BigInt(c.receipt) + (mint !== SYSTEM && !t ? BigInt(c.account) : 0n);
+    const has = BigInt(a ? a.lamports : 0);
+    if (has < need + REST)
+      throw new Error(
+        `Your wallet needs ${FW.fmtUnits(need + REST, 9, 6)} SOL to claim: the network fee, and small deposits. It has ${FW.fmtUnits(has, 9, 6)}.`
+      );
+    const m = X.compile({ payer: key.address, ixs, blockhash: await blockhash() });
+    const sigs = { [key.address]: X.signWith(key.secret, m.bytes) };
+    if (link) sigs[link.address] = X.signWith(link.secret, m.bytes);
+    const one = X.assemble(m, sigs);
+    const r = await rpc('simulateTransaction', [
+      one.base64,
+      { encoding: 'base64', sigVerify: false, replaceRecentBlockhash: true, ...SURE },
+    ]);
+    const err = r && r.value && r.value.err;
+    if (err) {
+      const code = err.InstructionError && err.InstructionError[1] && err.InstructionError[1].Custom;
+      throw Object.assign(new Error('refused'), { why: K.NO[code] || null });
+    }
+    return { b64: one.base64, hash: one.signature };
+  }
+  const forget = (program, wallet, pocket) => [...X.budget({ units: 40_000, price: K.PRICE }), K.ix.forget(program, { wallet, pocket })];
+
   /** Everything that opening does, tried on the network. o: { program, me, m, list, amount, backFrom, feeMost, way, to, deposit } -> { ixs, pocket, cost, deposit, contracts } */
   async function examine(o) {
     const mint = mintOf(o.m.token);
+    const tp = tpOf(o.m.tp);
     const pay = o.way ? { mint: o.way.token, amount: BigInt(o.way.raw), to: o.to } : null;
-    const dollar = pay ? pay.mint : mint;
-    const got = await many([o.me, ...(dollar === SYSTEM ? [] : [X.ataOf(o.me, dollar)]), ...o.list.map((x) => x.address)]);
-    const have = BigInt(got[0] ? got[0].lamports : 0);
-    const cash = dollar === SYSTEM ? 0n : tokensIn(got[1], dollar);
-    const theirs = got.slice(dollar === SYSTEM ? 1 : 2);
+    const [have, theirs] = await purse(
+      o,
+      pay,
+      tp,
+      o.list.map((x) => x.address)
+    );
     const coin = mint === SYSTEM;
-    const want = (pay ? pay.amount : 0n) + (coin ? 0n : o.amount);
     const say = (x, d) => FW.fmtUnits(x, d, 6);
-    if (cash < want)
-      throw new Error(
-        coin
-          ? `You have ${say(cash, 6)} ${o.way.symbol} on ${NAME}. Opening a pocket costs ${`${say(pay.amount, 6)} ${o.way.symbol}`}.`
-          : `You have ${say(cash, 6)} ${o.m.symbol} on ${NAME}: not enough for this pocket and its price, ${say(want, 6)} ${o.m.symbol} in all.`
-      );
     const deposit = BigInt(o.deposit.base) + BigInt(o.deposit.each) * BigInt(o.list.length);
     const aside = o.feeMost * BigInt(o.list.length);
     const sol = deposit + aside + (coin ? o.amount : 0n) + FEE;
@@ -110,7 +210,7 @@
         throw new Error(`This is not a wallet: ${o.list[i].address}. Ask for the address that receives SOL.`);
     const lost = o.list.find((x, i) => !theirs[i] && !S.isWallet(x.address));
     if (lost) throw new Error(`Nobody can hold this address: ${lost.address}. Copy it again.`); // on Solana an address carries no check of its own: a missing letter gives another address
-    const salt = BigInt(`0x${[...crypto.getRandomValues(new Uint8Array(8))].map((x) => x.toString(16).padStart(2, '0')).join('')}`);
+    const salt = saltOf();
     const t = K.opening(o.program, {
       owner: o.me,
       salt,
@@ -121,6 +221,8 @@
       amount: o.amount,
       price: pay,
       units: WORK,
+      tp,
+      decimals: o.m.decimals,
     });
     const m = X.compile({ payer: o.me, ixs: t.ixs, blockhash: await blockhash() });
     const r = await rpc('simulateTransaction', [
@@ -154,6 +256,7 @@
           mint: mintOf(v.token),
           amount: raw,
           fee: BigInt(fee),
+          tp: tpOf(v.tp),
         }),
         blockhash: hash,
       });
@@ -188,13 +291,31 @@
         amount: raw,
         fee: 0n,
         units: 120_000,
+        tp: tpOf(v.tp),
       });
-      const own = mint === SYSTEM ? [] : [X.token.open({ payer: w.address, owner: w.address, mint })];
+      const own = mint === SYSTEM ? [] : [X.token.open({ payer: w.address, owner: w.address, mint, program: tpOf(v.tp) })];
       if (!(await sent(await signed(key, [...take.slice(0, 2), ...own, take[2]]))))
         throw new Error('The network refused this request. Nothing was taken.');
     }
   }
-  const close = (program, p) => K.closing(program, { owner: p.owner, pocket: p.address, mint: mintOf(p.token) });
-  const add = (p, raw) => K.adding({ owner: p.owner, pocket: p.address, mint: mintOf(p.token), amount: raw });
-  window.FWPocketSol = { vet, tokens, examine, keyOf, signed, sent, orders, arrived, alone, close, add, isAddress: S.isAddress };
+  const close = (program, p) => K.closing(program, { owner: p.owner, pocket: p.address, mint: mintOf(p.token), tp: tpOf(p.tp) });
+  const add = (p, raw) =>
+    K.adding({ owner: p.owner, pocket: p.address, mint: mintOf(p.token), amount: raw, tp: tpOf(p.tp), decimals: p.decimals });
+  window.FWPocketSol = {
+    vet,
+    tokens,
+    examine,
+    examineClaim,
+    claim,
+    forget,
+    keyOf,
+    signed,
+    sent,
+    orders,
+    arrived,
+    alone,
+    close,
+    add,
+    isAddress: S.isAddress,
+  };
 })();

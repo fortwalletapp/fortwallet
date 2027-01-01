@@ -1,0 +1,16 @@
+The stones, the wood, the ground and the plants of Fort City
+============================================================
+
+Everything in this folder is made from photographs and scans by Poly Haven (https://polyhaven.com), released
+under CC0 1.0 Universal: no rights reserved, free for any use, no attribution required. We name them all the same.
+
+Materials: sandstone_blocks_05, medieval_blocks_03, marble_01, painted_plaster_wall, white_plaster_02,
+concrete_wall_008, concrete_floor_worn_001, grey_roof_tiles_02, clay_roof_tiles_02, brown_planks_03,
+bark_brown_02, cobblestone_floor_08, floor_pattern_02, large_grey_tiles, aerial_beach_01, rock_face_03,
+forest_ground_04.
+
+Plants and rocks: tree_small_02, island_tree_01, jacaranda_tree, fir_tree_01, grass_medium_01, grass_medium_02,
+grass_bermuda_01, boulder_01, namaqualand_boulder_04.
+
+They were made smaller, put together and coloured for this town by tools/world/matter.py and tools/world/plants.
+The text of the licence: https://creativecommons.org/publicdomain/zero/1.0/

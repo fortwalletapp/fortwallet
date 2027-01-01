@@ -242,10 +242,12 @@ test('logos: an unverified token never gets a famous logo; names cannot inject a
   assert.match(await r.text(), /<svg/);
   r = await s.get('/api/logo/8453/..%2F..%2Fserver.js');
   assert.doesNotMatch(await r.text(), /require\(/);
-  assert.ok(
-    !s.calls.some((u) => u.includes('cdn.dexscreener.com') || u.includes('trustwallet')),
-    'no picture was even downloaded for them'
-  );
+  assert.ok(!s.calls.some((u) => u.includes('cdn.dexscreener.com')), 'no picture was even downloaded for them'); // the public library, read by people, is the only one asked: at this very address, and it does not know it
+  for (const u of s.calls.filter((x) => x.includes('trustwallet')))
+    assert.ok(
+      [UNVERIFIED, '0x3333333333333333333333333333333333333333'].some((x) => u.toLowerCase().includes(x.toLowerCase())),
+      u
+    );
 });
 
 test('logos: unverified memecoins show their own DexScreener or LI.FI picture, served from our server', async (t) => {

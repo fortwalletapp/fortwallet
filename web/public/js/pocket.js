@@ -30,8 +30,9 @@
     $('#po-name').textContent = p.name;
     $('#po-note').hidden = !p.note;
     $('#po-note').textContent = p.note || '';
-    $('#po-text').textContent =
-      `If one of your wallets is on the list of this pocket, you can take ${p.symbol} from it, without any network fee.`;
+    $('#po-text').textContent = p.own
+      ? `If one of your wallets is on the list of this pocket, you can take ${p.symbol} from it. Your wallet pays the network fee.`
+      : `If one of your wallets is on the list of this pocket, you can take ${p.symbol} from it, without any network fee.`;
     $('#po-beta').hidden = !p.test;
     $('#po-reported').hidden = !p.reported;
     $('#po-go').href = `/app/pockets?p=${id}`;

@@ -57,6 +57,9 @@ function mountHistory(
       'SELECT p.from_handle FROM x_deposits d JOIN x_pays p ON p.chain_id = d.chain_id AND p.deposit = d.id WHERE d.hash = ? COLLATE NOCASE LIMIT 1'
     ),
     dollars: db.prepare('SELECT raw FROM gasless WHERE hash = ?'),
+    unseen: db.prepare(
+      "SELECT 1 FROM transactions t WHERE user_id = ? AND kind = 'cleanup' AND status != 'failed' AND created_at > ? AND NOT EXISTS (SELECT 1 FROM moves m WHERE m.user_id = t.user_id AND m.hash = t.hash) LIMIT 1"
+    ), // a clean up that was just signed: what came back is not read yet, so the page asks again
     watched: db.prepare('SELECT symbol, decimals FROM watched_tokens WHERE user_id = ? AND chain_id = ? AND token = ? COLLATE NOCASE'),
     nets: db.prepare('SELECT * FROM follow_nets'),
     start: db.prepare('SELECT MIN(start) t FROM follow_nets'),
@@ -138,17 +141,19 @@ function mountHistory(
     const ins = list.filter((x) => x.dir === 'in');
     const cross = tx && q.cross.get(u.id, k.hash);
     const kind =
-      tx && tx.kind === 'trade'
-        ? cross && cross.to_chain !== c.id
-          ? 'bridge'
-          : 'swap'
-        : outs.length && ins.length
-          ? 'swap'
-          : ins.length
-            ? 'in'
-            : outs.length
-              ? 'out'
-              : 'call';
+      tx && tx.kind === 'cleanup'
+        ? 'clean'
+        : tx && tx.kind === 'trade'
+          ? cross && cross.to_chain !== c.id
+            ? 'bridge'
+            : 'swap'
+          : outs.length && ins.length
+            ? 'swap'
+            : ins.length
+              ? 'in'
+              : outs.length
+                ? 'out'
+                : 'call';
     const pay = q.pay.get(k.hash);
     const claim = !pay && ins.length ? q.claim.get(k.hash) : null;
     const other = kind === 'in' || kind === 'out' ? (kind === 'in' ? ins : outs).find((x) => x.who) : null;
@@ -174,7 +179,7 @@ function mountHistory(
     }
     const fee = q.fee.get(u.id, k.chain_id, k.hash);
     const sum = (l) => (l.length && l.every((x) => x.usd !== null) ? l.reduce((n, x) => n + x.usd, 0) : null);
-    const usd = kind === 'in' ? sum(ins) : kind === 'out' ? sum(outs) : (sum(outs) ?? sum(ins));
+    const usd = kind === 'in' || kind === 'clean' ? sum(ins) : kind === 'out' ? sum(outs) : (sum(outs) ?? sum(ins));
     const status = tx ? tx.status : rows.some((m) => !m.ok) ? 'pending' : 'confirmed';
     return {
       key: `${k.chain_id}:${k.hash}`,
@@ -210,7 +215,7 @@ function mountHistory(
     nets: new Map([solana, bitcoin].filter(Boolean).map((c) => [c.id, c])),
   });
   const fits = (e, kind, text) =>
-    (!kind || (kind === 'swap' ? ['swap', 'bridge'].includes(e.kind) : e.kind === kind)) &&
+    (!kind || (kind === 'swap' ? ['swap', 'bridge'].includes(e.kind) : e.kind === kind || (kind === 'in' && e.kind === 'clean'))) &&
     (!text ||
       [e.network, e.hash, e.text, e.who && e.who.name, e.who && e.who.address, ...e.moves.flatMap((m) => [m.symbol, m.token])].some((x) =>
         low(x).includes(text)
@@ -305,7 +310,7 @@ function mountHistory(
       hidden: q.hidden.get(u.id).n,
       since: Math.max(u.created_at, q.start.get().t || 0),
       opened: u.created_at,
-      reading: !done,
+      reading: !done || Boolean(q.unseen.get(u.id, now() - 10 * 60_000)),
       older: moves.left(u.id),
       behind: q.nets
         .all()
@@ -325,7 +330,7 @@ function mountHistory(
   });
 
   // ---- the file ----
-  const KINDS = { in: 'Received', out: 'Sent', swap: 'Swap', bridge: 'Bridge', call: 'Other' };
+  const KINDS = { in: 'Received', out: 'Sent', swap: 'Swap', bridge: 'Bridge', clean: 'Clean up', call: 'Other' };
   /** a cell of text: a spreadsheet must never run it as a formula (a stranger chooses the name of a token) */
   const cell = (x) => {
     const v = String(x ?? '').replace(/[\r\n\t]+/g, ' ');

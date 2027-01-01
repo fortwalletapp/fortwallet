@@ -1,4 +1,6 @@
 'use strict';
+// With our fees shared (lib/rewards.js, once it is on): a friend counts once their confirmed swaps make $20 in all, and "free for good" is not given any more
+// (whoever has it keeps it). Before that:
 // Invites (the rules shown on /fees): a friend counts once they opened an account with the invite, created their Fort
 // Vault, and made a first swap of $20 or more. After 5 friends, the Fort Wallet swap fee is 0 for good.
 //   - the vault is read on the blockchain (the factory's vaultOf), never taken from the page;
@@ -12,7 +14,7 @@ const ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'; // no look-alikes (0/O, 1/I/
 const newCode = () => Array.from(crypto.randomBytes(8), (b) => ALPHABET[b % ALPHABET.length]).join('');
 const validCode = (c) => typeof c === 'string' && /^[A-HJKMNP-Z2-9]{8}$/.test(c);
 
-function makeReferrals({ db, hasVault, confirmed }) {
+function makeReferrals({ db, hasVault, confirmed, shared = () => false }) {
   const q = {
     byCode: db.prepare('SELECT id, address FROM users WHERE ref_code = ?'),
     setCode: db.prepare('UPDATE users SET ref_code = ? WHERE id = ? AND ref_code IS NULL'),
@@ -29,7 +31,10 @@ function makeReferrals({ db, hasVault, confirmed }) {
     swap: db.prepare('UPDATE referrals SET swap_at = ? WHERE friend_id = ?'),
     counted: db.prepare('UPDATE referrals SET counted_at = ? WHERE friend_id = ? AND counted_at IS NULL'),
     swaps: db.prepare('SELECT chain_id, hash, status FROM transactions WHERE user_id = ? AND usd >= ? ORDER BY created_at LIMIT 10'),
-    setUsd: db.prepare('UPDATE transactions SET usd = ? WHERE user_id = ? AND chain_id = ? AND hash = ?'),
+    setUsd: db.prepare('UPDATE transactions SET usd = ?, fee_usd = ? WHERE user_id = ? AND chain_id = ? AND hash = ?'),
+    count: db.prepare(
+      'UPDATE referrals SET swap_at = COALESCE(swap_at, ?1), counted_at = ?1 WHERE counted_at IS NULL AND same_place = 0 AND (SELECT COALESCE(SUM(t.usd), 0) FROM transactions t JOIN users u ON u.id = t.user_id WHERE (u.id = friend_id OR u.parent_id = friend_id) AND t.ok = 1 AND t.fee_usd IS NOT NULL) >= ?2'
+    ),
   };
   function codeOf(userId) {
     const r = q.code.get(userId);
@@ -55,11 +60,15 @@ function makeReferrals({ db, hasVault, confirmed }) {
     q.add.run(friendId, r.id, Date.now(), ip && q.ips.get(r.id, ip, r.id, ip) ? 1 : 0);
     return true;
   }
+  const count = (at) => {
+    if (shared()) q.count.run(at, MIN_USD);
+  };
   const isFree = (userId) => !!q.code.get(userId).free_swaps_at;
 
   const busy = new Map();
   const last = new Map();
   async function refresh(userId) {
+    if (shared()) return count(Date.now());
     if (busy.has(userId)) return busy.get(userId);
     if (Date.now() - (last.get(userId) || 0) < 60_000) return undefined; // one round of blockchain reads a minute
     if (last.size > 5000) last.clear();
@@ -110,8 +119,8 @@ function makeReferrals({ db, hasVault, confirmed }) {
       })),
     };
   }
-  const recordUsd = (userId, chainId, hash, usd) => q.setUsd.run(usd, userId, chainId, hash);
-  return { codeOf, join, isFree, refresh, status, recordUsd };
+  const recordUsd = (userId, chainId, hash, usd, feeUsd = 0) => q.setUsd.run(usd, feeUsd, userId, chainId, hash);
+  return { codeOf, join, isFree, count, refresh, status, recordUsd };
 }
 
 module.exports = { makeReferrals, validCode, NEED, MIN_USD };

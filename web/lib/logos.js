@@ -54,6 +54,7 @@ for (const n of require('./networks.json')) {
 // can never make this server call an internal address.
 const IMAGE_HOSTS = new Set([
   'assets.geckoterminal.com',
+  'gmgn.ai',
   ...Object.values(KNOWN)
     .filter((k) => k.images)
     .map((k) => new URL(k.images).hostname),
@@ -168,7 +169,20 @@ function impersonates(token, known) {
 
 function mountLogos(
   app,
-  { chains, solana, bitcoin, tokenList, lifiIds, stocks = null, warm = false, cacheDir, publicDir, fetchImpl = fetch, budgetPerHour = 600 }
+  {
+    chains,
+    solana,
+    bitcoin,
+    tokenList,
+    lifiIds,
+    stocks = null,
+    warm = false,
+    own = () => null /* the picture of a token launched here: a JPEG, false when it is set aside, null when it is not ours */,
+    cacheDir,
+    publicDir,
+    fetchImpl = fetch,
+    budgetPerHour = 600,
+  }
 ) {
   const byId = new Map([...chains, ...(solana ? [solana] : []), ...(bitcoin ? [bitcoin] : [])].map((c) => [c.id, c]));
   const localDir = path.join(publicDir, 'img', 'crypto', 'tokens');
@@ -198,6 +212,27 @@ function mountLogos(
     }
     return used < budgetPerHour && inFlight < 4;
   };
+  // a list shows many pictures at once: each waits for its turn, a few seconds at most, rather than being refused
+  const turn = async () => {
+    for (let k = 0; k < 70 && !canFetch() && used < budgetPerHour; k += 1)
+      await new Promise((r) => {
+        setTimeout(r, 100);
+      });
+  };
+  // the picture and the name of a token that a list of the trading pages already gave (lib/market/feeds.js, the same sources): nothing to look for
+  const hints = new Map();
+  function hint(id, addr, url, symbol = '', name = '') {
+    let u;
+    try {
+      u = new URL(url);
+    } catch {
+      return;
+    }
+    if (u.protocol !== 'https:' || !IMAGE_HOSTS.has(u.hostname)) return;
+    if (u.hostname === 'cdn.dexscreener.com') u.search = '?width=128&height=128&quality=90&format=auto';
+    if (hints.size > 6000) hints.clear();
+    hints.set(`${id}|${named(id, addr)}`, { url: u.href, symbol, name });
+  }
 
   const localFile = (sym) => {
     const k = String(sym || '').toLowerCase();
@@ -445,6 +480,9 @@ function mountLogos(
     const same = (a) => (isSol ? a === raw : String(a).toLowerCase() === raw.toLowerCase());
     if (Coin.isOurs(id, raw))
       return res.set('Cache-Control', 'public, max-age=3600').sendFile(path.join(__dirname, '..', 'public', 'img', 'app-192.png')); // the platform's own token
+    const born = !isSol && own(id, raw);
+    if (born) return sendImg(res, born, 3600);
+    if (born === false && !isSol) return sendMono(res, hint, 3600);
     //    our fixed list (USDC, USDT): the local icon
     const fixed = (c.tokens || []).find((t) => same(t.address || t.mint));
     if (fixed) {
@@ -508,17 +546,25 @@ function mountLogos(
       }
     known.symbols.delete('');
     let who = listed || { symbol: hint, name: '' };
-    if (!listed) {
+    const given = listed ? null : hints.get(`${id}|${named(id, raw)}`) || null;
+    if (given && given.symbol) who = given;
+    if (!kept(id, raw)) await turn();
+    if (!listed && !(given && given.symbol)) {
       const d = (await dexScreener(id, raw).catch(() => null)) || (await gecko(id, raw).catch(() => null));
       if (d) who = { symbol: d.symbol, name: d.name };
     } // unlisted: the name it trades under
-    if (impersonates(who, known) || Coin.copies(who)) return sendMono(res, who.symbol, 3600);
-    const img = await remoteLogo(id, raw, ['ds', ...(lifiLogo ? [lifiLogo] : []), 'gt', 'ex']);
+    if (Coin.copies(who)) return sendMono(res, who.symbol, 3600);
+    // a famous name that the list does not know at this address: a copy, unless the public library of Trust Wallet, where a person reads each picture before it goes in, has this very address
+    if (impersonates(who, known)) {
+      const own = TW_DIR[id] ? await remoteLogo(id, raw, ['tw']) : null;
+      return own ? sendImg(res, own, 86400) : sendMono(res, who.symbol, 3600);
+    }
+    const img = await remoteLogo(id, raw, [...(given ? [given.url] : []), 'ds', ...(lifiLogo ? [lifiLogo] : []), 'gt', 'ex']);
     if (img) return sendImg(res, img, 21600);
     return sendMono(res, who.symbol, listFailed ? 300 : 900);
   });
 
-  return { monogramSvg };
+  return { monogramSvg, hint };
 }
 
 module.exports = { mountLogos, monogramSvg, impersonates, imageType, TW_DIR, DS_CHAIN, IMAGE_HOSTS };

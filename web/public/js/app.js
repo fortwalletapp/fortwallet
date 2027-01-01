@@ -27,8 +27,17 @@
     risk_accepted_x_auto_all: 'Very high risk of allowing everything accepted',
     wallet_imported: 'A wallet was imported',
     wallet_removed: 'An imported wallet was removed',
+    sharing_on: 'You share the performance of a wallet',
+    sharing_off: 'You stopped sharing a wallet',
     wallet_password_wrong: 'Wrong password while importing or removing a wallet',
   };
+  Object.assign(LABELS, {
+    risk_accepted_perps: 'Risks of trading with leverage accepted',
+    risk_accepted_perps_bot: 'Risks of the automatic bots accepted',
+    perps_bot_allowed: 'Your bots may trade on Hyperliquid',
+    perps_bot_refused: 'Your bots may not trade on Hyperliquid any more',
+    perps_bot_on: 'An automatic bot was switched on, with real money',
+  });
   Object.assign(LABELS, {
     login_code: 'Logged in with a code',
     code_asked: 'Right password on a new device: a code was asked',
@@ -37,6 +46,7 @@
     code_off: 'Login code switched off',
     devices_forgotten: 'Every device asks for the code again',
   });
+  Object.assign(LABELS, { chest_found: 'A chest of Fort City was opened', reward_opened: 'The chest of the day was opened' });
   const WARN = new Set(['login_failed', 'wallet_password_wrong', 'password_change_failed', 'recovery_failed', 'code_wrong', 'code_asked']);
   const when = (t) => new Date(t).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
   const el = (tag, cls, text) => {
@@ -45,24 +55,57 @@
     if (text !== undefined) e.textContent = text;
     return e;
   };
-  let me;
+  const MARKETS = new Set([4663, 501, 8453, 1, 56, 42161, 137, 10]);
+  /* the networks of Fort Trade */ let me;
   let chains;
   const imported = document.documentElement.dataset.wallet !== 'main'; // a wallet brought here with its key (lib/wallets.js), not the one of the 12 words
 
-  // Every holding worth $1 or more, on any network, with its token and network. Smaller ones are hidden
-  // (airdropped dust and scam tokens often sit there) but can be shown. A token with no known price is shown
-  // only if it is the network's coin, one of our listed tokens or one the user bought.
+  // Every holding worth $1 or more, on any network, with its token and network. Smaller ones are hidden (dust often sits there) but can be shown. Three things are never hidden, whatever they
+  // are worth: the token of the platform, always first, even before its network answered; what the person bought here; and a coin whose price nobody knows right now. What somebody sent, and that
+  // no list knows, stands apart: nobody checked it, and it is never in the total.
   let showSmall = false;
+  let showOther = false;
   let lastPf = null;
+  let openRow = '';
+  /** what the whole moved by in a day: only when the past price of nearly all of it is known, and never as a gain or a loss of the person (what came in or went out is not counted) */
+  const when24 = () => {
+    const x = el('span', 'muted', 'in 24 hours');
+    x.title = 'How the prices of what you hold moved. What came in or went out is not counted.';
+    return x;
+  };
+  function day(total, told, was) {
+    const e = $('#pf-day');
+    const ok = told > 0.01 && told >= total * 0.9;
+    e.hidden = !ok;
+    if (!ok) return;
+    const d = told - was;
+    const up = d >= 0;
+    const money = el('span', '', `${up ? '+' : '−'}${usd(Math.abs(d))}`);
+    money.translate = false;
+    e.classList.toggle('is-up', up);
+    e.classList.toggle('is-down', !up);
+    e.replaceChildren(money, FW.changeEl((d / was) * 100), when24());
+  }
+  /** an amount in a list: whole tokens above 10,000, cents above 100. Always cut, never rounded up: nobody reads more than what is there */
+  const held = (r) => {
+    const d = r.a.decimals;
+    const keep = r.n >= 10_000 ? 0 : r.n >= 100 ? 2 : 6;
+    return d > keep ? fmtUnits(BigInt(r.a.balance) / 10n ** BigInt(d - keep), keep) : fmtUnits(r.a.balance, d);
+  };
+  let round0 = 0; // how many times this page has asked again: a zero is only written once every network has answered, or after twenty seconds
   function renderPortfolio(pf) {
     const byId = new Map(
       [...chains.chains, ...(chains.solana ? [chains.solana] : []), ...(chains.bitcoin ? [chains.bitcoin] : [])].map((c) => [c.id, c])
     );
     let total = 0;
+    let was = 0;
+    let told = 0;
     let unpriced = 0;
     const rows = [];
     const small = [];
+    const other = [];
     const errors = [];
+    let fort = null;
     for (const row of pf.chains) {
       const c = byId.get(row.chainId);
       if (row.error)
@@ -70,31 +113,61 @@
           `${c ? c.name : 'A network'}: ${row.stale ? `unreachable, showing balances from ${new Date(row.at).toLocaleTimeString(undefined, { timeStyle: 'short' })}` : 'unreachable right now'}`
         );
       for (const a of row.assets) {
-        if (a.balance === null || BigInt(a.balance) === 0n) continue;
+        if (a.balance === null || (BigInt(a.balance) === 0n && !a.ours)) continue;
         const n = toNum(a.balance, a.decimals);
         const v = a.usd === null || a.usd === undefined ? null : n * a.usd;
-        if (v !== null) total += v;
-        const r = { c, a, n, v, stale: row.stale };
-        if (v === null) {
-          if (a.known) {
-            unpriced += 1;
-            rows.push(r);
+        if (v !== null) {
+          total += v;
+          const g = Number(a.change24h);
+          if (a.change24h !== null && a.change24h !== undefined && Number.isFinite(g) && g > -100) {
+            was += v / (1 + g / 100);
+            told += v;
           }
+        }
+        const r = { c, a, n, v, stale: row.stale, late: row.updating };
+        if (a.ours) {
+          fort = r;
           continue;
         }
-        (v >= 1 ? rows : small).push(r);
+        if (a.found || (v === null && !a.known)) {
+          r.v = a.about ? n * a.about : null;
+          other.push(r);
+          continue;
+        }
+        if (v === null) {
+          if (!(c && c.testnet)) unpriced += 1;
+          rows.push(r);
+          continue;
+        }
+        (v >= 1 || a.mine ? rows : small).push(r);
       }
     }
+    const F = pf.fort;
+    if (!fort && F) {
+      const back = pf.chains.find((x) => x.chainId === F.chainId);
+      fort = {
+        c: byId.get(F.chainId),
+        a: { symbol: F.symbol, name: F.name, token: F.token, decimals: F.decimals, balance: null, usd: null, change24h: null, ours: true },
+        n: null,
+        v: null,
+        wait: !back || !back.error ? 'reading…' : 'no answer right now',
+      };
+    } // its network is late: it is still there, and its amount follows
     rows.sort((x, y) => (y.v ?? -1) - (x.v ?? -1));
     small.sort((x, y) => y.v - x.v);
-    $('#total').textContent = usd(total);
+    other.sort((x, y) => (y.v ?? -1) - (x.v ?? -1));
+    if (fort) rows.unshift(fort);
+    $('#total').textContent = total === 0 && pf.updating && round0 < 10 ? '…' : usd(total);
+    day(total, told, was);
     $('#pf-note').textContent = unpriced
       ? 'Some prices are unavailable right now; the total may be incomplete.'
       : pf.chains.length === 1
         ? 'Live balance on its network.'
         : `Live balances on ${pf.chains.length} networks.`;
-    const list = showSmall ? [...rows, ...small] : rows;
-    const empty = !(list.length > 0 || small.length > 0 || errors.length > 0);
+    const list = [...rows, ...(showSmall ? small : []), ...(showOther ? other : [])];
+    const empty =
+      !(pf.updating && round0 < 10) &&
+      !(rows.length > (fort && !(fort.n > 0) ? 1 : 0) || small.length > 0 || other.length > 0 || errors.length > 0);
     $('#empty-note').hidden = !empty;
     $('#start-here').hidden = !empty;
     $('#start-backup').hidden = !!(me && me.backupConfirmed);
@@ -103,27 +176,91 @@
       ? `Including ${small.length} balance${small.length > 1 ? 's' : ''} under $1.`
       : `${small.length} balance${small.length > 1 ? 's' : ''} under $1 hidden.`;
     $('#small-toggle').textContent = showSmall ? 'Hide' : 'Show';
+    $('#other-note').hidden = !other.length;
+    $('#other-text').textContent =
+      other.length === 1
+        ? 'One more token was sent to you. Nobody checked it: it is not in the total.'
+        : `${other.length} more tokens were sent to you. Nobody checked them: they are not in the total.`;
+    $('#other-toggle').textContent = showOther ? 'Hide' : 'Show';
     const errEls = errors.map((t) => el('p', 'small pf-errors', t));
     $('#assets').replaceChildren(
-      ...list.map((r) => {
-        const d = el('div', `asset-row${r.stale ? ' stale' : ''}`);
+      ...list.flatMap((r) => {
+        const d = el('div', `asset-row${r.stale ? ' stale' : ''}${r.a.ours ? ' is-ours' : ''}`);
         d.setAttribute('role', 'row');
-        const badge = FW.tokenMark({ chain: r.c, address: r.a.token, symbol: r.a.symbol, extraClass: 'pf-mark' });
+        const odd = other.includes(r);
+        const key = `${r.c ? r.c.id : ''}|${r.a.token || 'native'}`;
+        const badge = FW.tokenMark({ chain: r.c, address: r.a.token, symbol: r.a.symbol, extraClass: 'pf-mark' }); // the server gives letters to whatever copies a known token
         const tok = el('span', 'asset-tok');
         const sym = el('strong', '', r.a.symbol);
         if (r.a.stock) sym.append(el('span', 'stock-tag', 'Stock'));
-        tok.append(
-          sym,
-          el('span', '', `on ${r.c ? r.c.name : 'unknown network'}${r.a.name && r.a.name !== r.a.symbol ? ` · ${r.a.name}` : ''}`)
-        );
+        if (odd) sym.append(el('span', 'stock-tag', 'not checked'));
+        const sub = el('span', 'asset-sub');
+        sub.append(el('span', '', r.c ? r.c.name : 'unknown network'));
+        if (r.a.name && r.a.name !== r.a.symbol) {
+          const full = el('span', 'asset-full', r.a.name);
+          full.translate = false;
+          sub.append(full);
+        }
+        const dayOne = FW.changeEl(r.a.change24h);
+        dayOne.classList.add('asset-day');
+        sub.append(dayOne);
+        tok.append(sym, sub);
         const name = el('span', 'asset-name');
         name.append(badge, tok);
         d.dataset.chain = String(r.c ? r.c.id : '');
         d.dataset.symbol = r.a.symbol;
+        const px = el('span', 'asset-px');
+        if (r.a.usd) {
+          const one = el('span', '', FW.price(r.a.usd));
+          one.translate = false;
+          px.append(one);
+        }
+        px.append(FW.changeEl(r.a.change24h)); // the price of one, and what it did in a day
         const val = el('span', 'asset-val');
-        val.append(el('span', 'muted', r.v === null ? 'price n/a' : usd(r.v)), FW.changeEl(r.a.change24h));
-        d.append(name, el('span', 'mono', `${fmtUnits(r.a.balance, r.a.decimals)} ${r.a.symbol}`), val);
-        return d;
+        val.append(
+          el('strong', r.v === null ? 'muted' : '', r.wait || (r.v === null ? (r.late ? '…' : 'price n/a') : usd(r.v))),
+          el('span', 'mono', r.wait ? '…' : `${held(r)} ${r.a.symbol}`)
+        );
+        d.append(name, px, val);
+        if (!r.c) return [d];
+        // one press on a line: what one can do with it
+        const go = el('div', 'asset-acts');
+        const link = (href, t) => {
+          const x = el('a', 'btn btn-sm btn-neutral', t);
+          x.href = href;
+          go.append(x);
+        };
+        const at = r.a.token ? encodeURIComponent(r.a.token) : 'native';
+        if (r.n > 0) link(`/app/send?network=${r.c.id}&asset=${at}`, 'Send');
+        const deal = !r.c.testnet && !!document.querySelector('.quick a[href="/app/trade"]');
+        if (deal && r.a.token) {
+          if (MARKETS.has(r.c.id)) link(`/app/market/${r.c.key || r.c.id}/${r.a.token}`, 'Chart');
+          if (!odd) link(`/app/buy?chain=${r.c.id}&ca=${at}`, 'Buy');
+          if (r.n > 0 && !odd) link(`/app/buy?side=sell&chain=${r.c.id}&ca=${at}`, 'Sell');
+        } else if (deal) link(`/app/trade?from=${r.c.id}&to=${r.c.id}`, 'Swap');
+        link(`/app/receive${r.c.id === 501 ? '?tab=sol' : chains.bitcoin && r.c.id === chains.bitcoin.id ? '?tab=btc' : ''}`, 'Receive');
+        const flip = (on) => {
+          go.hidden = !on;
+          d.setAttribute('aria-expanded', String(on));
+          d.classList.toggle('is-open', on);
+        };
+        flip(openRow === key);
+        d.tabIndex = 0;
+        const press = () => {
+          const on = openRow !== key;
+          openRow = on ? key : '';
+          for (const x of $('#assets').querySelectorAll('.asset-row.is-open')) if (x !== d) x.dispatchEvent(new Event('shut'));
+          flip(on);
+        };
+        d.addEventListener('shut', () => flip(false));
+        d.addEventListener('click', press);
+        d.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            press();
+          }
+        });
+        return [d, go];
       }),
       ...errEls
     );
@@ -149,6 +286,7 @@
     }
     const pf = await api('GET', `/api/portfolio?quick=1${fresh && round === 0 ? '&fresh=1' : ''}`);
     lastPf = pf;
+    round0 = round;
     renderPortfolio(pf);
     try {
       sessionStorage.setItem(pfKey(), JSON.stringify(pf));
@@ -157,8 +295,12 @@
     }
     const note = $('#pf-updating');
     if (note) note.hidden = !pf.updating;
-    if (pf.updating && round < 10) pfTimer = setTimeout(() => loadPortfolio(false, round + 1).catch(() => {}), 2000);
+    if (pf.updating && round < 24) pfTimer = setTimeout(() => loadPortfolio(false, round + 1).catch(() => {}), round < 10 ? 2000 : 6000);
   }
+  $('#other-toggle').addEventListener('click', () => {
+    showOther = !showOther;
+    if (lastPf) renderPortfolio(lastPf);
+  });
   $('#small-toggle').addEventListener('click', () => {
     showSmall = !showSmall;
     if (lastPf) renderPortfolio(lastPf);
@@ -315,6 +457,7 @@
 
   // Invites: the link, how many friends count, and where each one stands (never who they are)
   async function invites() {
+    if (!$('#invite-card')) return; // our fees are shared: that has a page of its own (js/rewards.js)
     const r = await api('GET', '/api/referrals');
     if (!r.fee) return; // no swap fee, nothing to win
     const n = Math.min(r.counted, r.need);
@@ -368,20 +511,24 @@
     $('#backup-warn').hidden = me.backupConfirmed;
     if (imported) {
       // only the addresses it has, and a word about its key. The 12 words are those of the main wallet: they open this one too
-      const apps = document.querySelector('.signed-in + .apps-hero');
+      const apps = document.querySelector('#app-apps');
       if (apps && !me.address) apps.hidden = true; // other sites speak to Ethereum-type wallets
       $('#evm-row').hidden = !me.address;
       $('#sol-row').hidden = !me.solAddress;
       $('#score-card').hidden = true;
       $('#w-card').hidden = false;
       for (const a of document.querySelectorAll('#backup-warn a, #start-backup a')) a.href = '/app/export?w=main';
-      $('#w-card-text').textContent =
-        me.wallet.kind === 'words'
+      $('#w-card-text').textContent = me.wallet.reserve
+        ? 'This is your reserve address. It comes from the 12 words of your main wallet.'
+        : me.wallet.kind === 'words'
           ? 'You brought this wallet with its own recovery words.'
           : 'You brought this wallet with its private key.';
     }
     $('#refresh').addEventListener('click', () => {
-      loadPortfolio(true).catch(() => {});
+      const b = $('#refresh');
+      b.classList.add('is-on');
+      const end = () => setTimeout(() => b.classList.remove('is-on'), 500);
+      loadPortfolio(true).then(end, end);
       loadTxs(true).catch(() => {});
     });
     idents().catch(() => {});

@@ -84,6 +84,13 @@ test('two voices that agree, or nobody pays in this token for a moment', async (
   s.live = { ...T, chainId: 501 };
   assert.equal(await price(4663), null);
 });
+test('asked without a network, as most of the site does, it answers for the network of the token', async () => {
+  const price = makeTokenPrice({ live: () => T, pools: async () => [{ usd: 0.0004, deep: 9000 }], route: async () => 0.00041 });
+  assert.equal((await price()).usd, 0.0004);
+  assert.equal((await price(undefined)).usd, 0.0004);
+  assert.equal(await price(8453), null);
+  assert.equal(await price(null), null);
+});
 test('what the services answer is checked', async () => {
   const pool = (j) =>
     dexscreener('robinhood', async (u) => {

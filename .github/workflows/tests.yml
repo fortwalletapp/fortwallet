@@ -54,3 +54,7 @@ jobs:
           anvil --chain-id 31337 --port 8645 --silent &
           sleep 3
           ANVIL_URL=http://127.0.0.1:8645 npm run test:chain
+      # 2: a public node did not answer, so nothing is known. 1: a contract is not this code
+      - name: the contracts that are online are this code
+        working-directory: web
+        run: npm run check:contracts || [ $? -eq 2 ]

@@ -13,7 +13,7 @@ const esbuild = require('esbuild');
 const SITE = (process.argv[2] || 'https://www.fortwallet.app').replace(/\/+$/, '');
 const PUBLIC = path.join(__dirname, '..', 'public');
 const MODULES = path.join(__dirname, '..', 'node_modules');
-const { FILE: LANGUAGES } = require('../lib/i18n'); // /lang/es.js and the others are made from lib/lang/es.json
+const { DICT } = require('../lib/i18n'); // the sentences in Spanish, Italian and Chinese: lib/lang/es.json and the others
 
 const LIBRARIES = {
   '/js/bitcoin-lite.js': path.join(PUBLIC, 'js', 'bitcoin-lite.js'), // npm run build:btc
@@ -22,7 +22,7 @@ const LIBRARIES = {
   '/vendor/ethers.umd.min.js': path.join(MODULES, 'ethers', 'dist', 'ethers.umd.min.js'),
   '/vendor/qrcode.js': path.join(MODULES, 'qrcode-generator', 'dist', 'qrcode.js'),
 };
-const PAGES = ['/', '/signup', '/login', '/recover', '/security', '/faq'];
+const PAGES = ['/', '/signup', '/login', '/recover', '/security', '/faq', '/market', '/perps', '/launch', '/agents', '/bots', '/lock', '/check', '/world'];
 
 async function get(url) {
   const res = await fetch(SITE + url, { signal: AbortSignal.timeout(30_000) });
@@ -35,8 +35,17 @@ async function bare(code) {
   return out.code.replace(/\b0x[0-9a-fA-F]+n\b/g, (x) => x.toLowerCase()); // 0xFFn and 0xffn are the same number
 }
 
+/** a file of sentences: nothing but a list, and each one written as in lib/lang. -> what is wrong, or null */
+function sentences(lang, code) {
+  const m = /^(?:window\.FW_I18N=\{"lang":"(\w\w)","d":(\{.*\})\};|Object\.assign\(window\.FW_I18N\.d,(\{.*\})\);)$/s.exec(code);
+  if (!m || (m[1] && m[1] !== lang)) return 'it is not a list of sentences';
+  for (const [k, v] of Object.entries(JSON.parse(m[2] || m[3]))) if (DICT[lang][k] !== v) return `it says something else than this repository for: ${k.slice(0, 60)}`;
+  return null;
+}
+const walk = (d) => fs.readdirSync(path.join(PUBLIC, d), { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(`${d}/${e.name}`) : e.name.endsWith('.js') ? [`/${d}/${e.name}`] : []));
+
 async function main() {
-  const scripts = fs.readdirSync(path.join(PUBLIC, 'js')).filter((f) => f.endsWith('.js')).map((f) => `/js/${f}`);
+  const scripts = walk('js');
   const ours = ['/sw.js', ...scripts.filter((f) => !LIBRARIES[f])];
   const trouble = [];
   let same = 0;
@@ -53,17 +62,6 @@ async function main() {
   }
   console.log(`${same} of ${ours.length} scripts of Fort Wallet: the same code as here`);
 
-  let words = 0;
-  for (const [lang, { body }] of Object.entries(LANGUAGES)) {
-    try {
-      if ((await (await get(`/lang/${lang}.js`)).text()) === body) words += 1;
-      else trouble.push(`/lang/${lang}.js: not the texts of this repository`);
-    } catch (e) {
-      trouble.push(`/lang/${lang}.js: ${e.message}`);
-    }
-  }
-  console.log(`${words} of ${Object.keys(LANGUAGES).length} translations: the same`);
-
   for (const [url, file] of Object.entries(LIBRARIES)) {
     if (!fs.existsSync(file)) {
       console.log(`${url}: not compared (npm run build:walletconnect builds it, under the licence of its authors)`);
@@ -78,18 +76,29 @@ async function main() {
     }
   }
 
-  const known = new Set([...ours, ...Object.keys(LIBRARIES), ...Object.keys(LANGUAGES).map((l) => `/lang/${l}.js`)]);
+  const known = new Set([...ours, ...Object.keys(LIBRARIES)]);
   const before = trouble.length;
-  for (const url of PAGES) {
-    const res = await get(url);
-    const policy = (/script-src ([^;]*)/.exec(res.headers.get('content-security-policy') || '') || [])[1];
-    if ((policy || '').trim() !== "'self'") trouble.push(`${url}: this page allows scripts from: ${policy || 'anywhere'}`);
-    for (const [, src] of (await res.text()).matchAll(/<script[^>]*\ssrc="([^"]+)"/g)) {
-      const name = src.split('?')[0];
-      if (!known.has(name)) trouble.push(`${url}: loads ${src}, which is not in this repository`);
+  const read = new Set();
+  let pages = 0;
+  for (const lang of ['en', ...Object.keys(DICT)]) {
+    for (const url of PAGES) {
+      const res = await get(`${url}?lang=${lang}`).catch((e) => void (/404/.test(e.message) || trouble.push(`${url}: ${e.message}`))); // 404: this site does not offer it
+      if (!res) continue;
+      pages += 1;
+      const policy = (/script-src ([^;]*)/.exec(res.headers.get('content-security-policy') || '') || [])[1];
+      if ((policy || '').trim() !== "'self'") trouble.push(`${url}: this page allows scripts from: ${policy || 'anywhere'}`);
+      const html = await res.text();
+      if (/<script(?![^>]*\ssrc=)(?![^>]*type="application\/(?:ld\+)?json")[^>]*>/.test(html)) trouble.push(`${url}: a script is written in the page itself`);
+      for (const [, src] of html.matchAll(/<script[^>]*\ssrc="([^"]+)"/g)) {
+        const name = src.split('?')[0];
+        if (known.has(name) || read.has(src)) continue;
+        read.add(src);
+        const wrong = lang !== 'en' && name.startsWith(`/lang/${lang}`) ? sentences(lang, await (await get(src)).text()) : 'it is not in this repository';
+        if (wrong) trouble.push(`${url}: loads ${src}: ${wrong}`);
+      }
     }
   }
-  if (trouble.length === before) console.log(`${PAGES.length} pages read: they load these files only, and forbid any other script`);
+  if (trouble.length === before) console.log(`${pages} pages read in ${1 + Object.keys(DICT).length} languages: they load these files and the sentences of lib/lang only, and forbid any other script`);
 
   if (!trouble.length) {
     console.log(`\n${SITE} runs the code of this repository.`);

@@ -69,6 +69,40 @@ function makeSpot({ dsChain, coinPrice, chainById, fetchImpl = fetch, now = () =
     }
     return out;
   }
-  return { prices, isCoin, norm };
+  /** the deepest pool of each token, whatever its size: Map token -> { usd, liq }. A token without any pool is missing. It fails when the source does not answer: "no pool" and "no answer" are never mixed up (lib/perf.js) */
+  const deep = new Map();
+  async function pools(id, tokens) {
+    const out = new Map();
+    if (!dsChain[id]) return out;
+    const ask = [];
+    for (const raw of new Set(tokens)) {
+      const t = norm(id, raw);
+      const h = deep.get(`${id}|${t}`);
+      if (h && now() - h.at < 5 * keep) {
+        if (h.v) out.set(t, h.v);
+      } else ask.push(t);
+    }
+    for (let i = 0; i < ask.length; i += 30) {
+      const part = ask.slice(i, i + 30);
+      const j = await get(`https://api.dexscreener.com/tokens/v1/${dsChain[id]}/${part.join(',')}`);
+      if (!Array.isArray(j)) throw new Error('no answer about the pools');
+      const best = new Map();
+      for (const p of j) {
+        const t = p.baseToken && norm(id, p.baseToken.address);
+        const liq = Number((p.liquidity || {}).usd) || 0;
+        const usd = Number(p.priceUsd);
+        if (part.includes(t) && usd > 0 && !(best.has(t) && best.get(t).liq >= liq))
+          best.set(t, { usd, liq, symbol: String(p.baseToken.symbol || '').slice(0, 40) });
+      }
+      if (deep.size > 5000) deep.clear();
+      for (const t of part) {
+        const v = best.get(t) || null;
+        deep.set(`${id}|${t}`, { at: now(), v });
+        if (v) out.set(t, v);
+      }
+    }
+    return out;
+  }
+  return { prices, pools, isCoin, norm };
 }
 module.exports = { makeSpot };

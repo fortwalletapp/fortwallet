@@ -5,6 +5,7 @@
 const PUSH = require('./webpush');
 const T = require('./i18n');
 const { nameOf } = require('./wallets');
+const H = require('../public/js/huntlib');
 const DAY = 86_400_000;
 const MAX_ALERTS = 30;
 const usd = (n) =>
@@ -28,8 +29,72 @@ const LINES = {
   ask_paid_anon: 'Your request of {amount} was paid.',
   ask_all: 'Everyone has paid your request: {n} times {amount}.',
   pocket_for: '{name} opened a shared pocket for you (test version). You can take up to {amount}, without any network fee.',
+  pocket_for_own: '{name} opened a shared pocket for you (test version). You can take up to {amount}. Your wallet pays the network fee.',
   pocket_took: '{name} took {amount} from your shared pocket.',
+  claim_empty: 'Your pocket of {symbol} is empty: {n} wallets came.', // a pocket to claim from (lib/claims.js)
   pocket_reported: 'Admin: the shared pocket of "{name}" was reported by three people. Look at it.',
+  // pacts (lib/pacts.js). title: the words of the person who opened it, or the type
+  pact_named: '{name} named you in a pact: {title}. Open it to read what it says.',
+  pact_alive: 'Are you here? In {days} days without a sign of life, the people you named can take what is in: {title}.',
+  pact_open: 'It is open: you can take your part of what {name} left you.',
+  pact_done: 'The seller says that it is done: {title}. You can object until {date}.',
+  pact_objection: 'The buyer does not agree: {title}. Open the pact.',
+  pact_closed: 'It is finished: {title}. The money was paid.',
+  pact_goal: 'The goal is reached: {title}.',
+  pact_back: 'You can take your money back: {title}.',
+  pact_end: 'It is over: {title}. Take what is yours.',
+  pact_kept: 'The promise was kept until the end: {title}. You can take your money back.',
+  pact_broken: 'The promise is broken: {title}. Those who hold the token can take their share.',
+  pact_pay: 'Turn {n}: it is time to pay. {title}',
+  pact_turn: 'It was your turn: {amount} wait for you. {title}',
+  pact_reported: 'Admin: the pact of "{name}" was reported by three people. Look at it.',
+  // agents (lib/agents). agent: the name that its owner gave it
+  agent_paid: '{agent} paid {amount} to {name}.',
+  agent_ask: '{agent} asks you: may it pay {amount} to {name}? Open Fort Wallet to answer.',
+  agent_linked: '{name} can now pay from the pocket of {agent}, within your limits. If it was not you, cut it at once.',
+  agent_empty: '{agent} could not pay {amount} to {name}: there is not enough in its pocket.',
+  // token bots with real money (lib/tradebots). bot: the name that its owner gave it
+  tbot_bought: '{bot} bought {symbol} for {amount}, with real money.',
+  tbot_sold: '{bot} sold {symbol}: {amount} ({pct}), with real money.',
+  tbot_fuel: '{bot} has too little coin for the network fees on {network}: it cannot trade there any more. Open its page to add some.',
+  tbot_stuck: '{symbol} refuses to be sold by {bot} on {network}. You can take it back from its pocket. It may be worth nothing.',
+  tbot_end: 'The time that you gave to {bot} on {network} ends in three days. Sign again if it should go on.',
+  // our fees shared with the people who bring others (lib/rewards.js)
+  reward_paid: 'You received ${amount}: your part of our fees. Thank you for the people you brought.',
+  reward_due: 'Admin: a week is over. ${amount} to pay to {people} people: run the script on the server.',
+  // the deposits of token accounts on Solana (lib/cleanup.js)
+  cleanup_more: 'Solana asks for smaller deposits again: {amount} can come back to your wallet, without touching your tokens.',
+  lock_free: '{amount} that were locked can leave now.',
+  launch_on: '{name} is launched. Its page is open.',
+  launch_open: '{name} opens in five minutes: from then on, everybody can buy it. This is not advice.',
+  fair_last: 'The last minutes of {name} begin soon: after that, nobody can take coins back before it opens.',
+  fair_ready: 'The time of {name} has come. Its market opens with the first person who takes their tokens: yours are ready.',
+  fair_off: '{name} did not open: too little was put in, or nobody opened it in a week. Take your coins back.',
+  // Fort Sale (lib/sales.js)
+  sale_on: 'Your sale of {symbol} is open. Its page is ready to be shared.',
+  sale_first: 'Somebody bought {symbol} from your sale. You received {amount} so far.',
+  sale_half: 'Half of your {symbol} is sold. You received {amount} so far.',
+  sale_out: 'All your {symbol} are sold. You received {amount}.',
+  sale_over: 'Your sale of {symbol} is over. Close it to take back what was not sold.',
+  bet_won: 'You were right: {n} points more on Fort Bet.',
+  bet_lost: 'Fort Bet: the blockchain said the opposite. You lost {n} points.',
+  bet_back: 'Fort Bet: a bet was cancelled. Your {n} points came back.',
+  bet_on: 'Your question is open on Fort Bet.',
+  // the automatic bots of Fort Perps (lib/perps): their own sentence, in the language of the reader
+  perp_open: '{name}: {text}',
+  perp_close: '{name}: {text}',
+  perp_off: '{name}: {text}',
+  perp_note: '{name}: {text}',
+  perp_asked: 'Admin: someone asks for something that is missing in the automatic bots.',
+  perp_answer: 'The team answered your message about the automatic bots: {text}',
+  // the reward of the day and the badges (lib/hunt.js, lib/season.js)
+  gift_ready: 'Your chest of the day is here: {amount} are inside. Open it before midnight, UTC.',
+  badge_up: 'Your badge is now: {badge}. The higher it is, the more chances you have to receive a reward from the team.',
+  // people one follows (lib/people.js)
+  follow_buy: '{name}, whom you follow, bought {symbol} on {network}. This is not advice.',
+  follow_buy_small:
+    '{name}, whom you follow, bought {symbol} on {network}. Careful: hardly any money is behind this token. Its price is easy to manipulate.',
+  people_reported: 'Admin: the profile of "{name}" was reported by three people. Its photo is hidden.',
   ask_reported: 'Admin: a request for money made by "{name}" was reported by three people. Look at it.',
   // the login code (lib/twofactor.js)
   code_on: 'The login code is on: a new device needs your authenticator app to log in.',
@@ -52,9 +117,14 @@ const LINES = {
   x_big: '@{handle} is claiming your {amount}. It arrives in 24 hours. If something looks wrong, take it back before.',
   x_arrived: 'Your {amount} arrived, on {network}.',
   x_free: '@{handle} did not claim your {amount} in 30 days. You can take it back.',
+  x_drop_ask: 'Your envelope of {amount} for {n} people is ready. Choose the network and fill it.',
+  x_drop_open: 'Your envelope of {amount} is open: {n} people can take a part.',
+  x_drop_in: 'The envelope of @{handle} is open. Take your part.',
+  x_drop_over: 'Every part of your envelope of {amount} is gone.',
   x_moved:
     'Your X account @{handle} was linked to another Fort Wallet account. If this was not you, your X account may be hacked: change its password now.',
   x_tank: 'Admin: almost no coin left on {network} to pay the fees of the payments by tweet.',
+  whisper: '{name} wrote to you in Fort City. It is another user: Fort Wallet never writes to anybody there.',
   x_account: 'Admin: the connection to X was lost. Connect our account again.',
   x_safe: 'Payments by tweet are paused on {network}. You can take your {amount} back now.',
   x_silent: 'Admin: tweets have not been read for 15 minutes. X says: {why} Look at the credit and the limits of the app at console.x.com.',
@@ -65,6 +135,8 @@ const LINES = {
 };
 // wallet: which one of their wallets it is about, when it is not the main one. Its name as typed, or its number
 const textOf = (lang, code, d) => {
+  if (code === 'badge_up') d = { ...d, badge: T.said(lang, H.NAMES[(H.LEVELS[d.level] || H.LEVELS[0]).k]) };
+  if (/^perp_(open|close|off|note)$/.test(code)) d = { ...d, text: T.said(lang, String(d.text || '')) };
   const t = T.t(lang, LINES[code] || '', { ...d, price: d.price && usd(d.price), target: d.target && usd(d.target) });
   return d.wallet
     ? T.t(lang, '{wallet}: {text}', { wallet: d.wallet.label || T.t(lang, 'Imported wallet {0}', { 0: d.wallet.no }), text: t })

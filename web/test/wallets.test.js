@@ -233,7 +233,7 @@ test('what someone pastes: every way other wallets show a key, and plain words f
   no(`${o.words.split(' ').slice(0, 11).join(' ')} zebraa`, /not valid recovery words/);
   no('{"version":3,"crypto":{"ciphertext":"00"}}', /keystore file/);
   no('hello', /Fort Wallet can read/);
-  no(list.replace(/\d+\]$/, '0]'), /not a valid Solana key file/);
+  no(list.replace(/\d+\]$/, `${k.publicKey.at(-1) ? 0 : 1}]`), /not a valid Solana key file/);
 });
 
 test('a locked key opens for its account, its kind and its addresses only', async () => {
@@ -464,7 +464,7 @@ test("each wallet has its own operations and its own requests; contacts, network
   assert.equal((await me.get('/api/history?q=imported', 'main')).body.entries[0].who.name, 'Imported wallet 1');
   await me.post('/api/networks', { chainId: 43114 }, a.id);
   for (const w of [a.id, 'main']) assert.ok((await me.get('/api/chains', w)).body.chains.some((c) => c.id === 43114));
-  assert.equal((await me.post('/api/chat/nickname', { nickname: 'annie' }, a.id)).status, 200);
+  assert.equal((await me.post('/api/chat/nickname', { nickname: 'annie', rules: true }, a.id)).status, 200);
   assert.equal((await me.get('/api/chat/me', 'main')).body.nickname, 'annie');
   const ask = await me.post('/api/asks', { unit: 'ETH', amount: '1', name: 'Ann' }, a.id);
   assert.equal(ask.status, 200, ask.text);

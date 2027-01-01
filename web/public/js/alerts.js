@@ -55,7 +55,9 @@
   }
   function drawKind() {
     const p = $('#al-kind').value === 'price';
-    $('#al-unit').textContent = p ? 'Price in dollars' : '%';
+    $('#al-unit').textContent = p ? 'Price in dollars' : 'How much';
+    $('#alert-form .amt-sign').hidden = !p;
+    $('#alert-form .amt-unit').hidden = p;
     if (p && $('#al-value').value === '20') $('#al-value').value = '';
   }
 

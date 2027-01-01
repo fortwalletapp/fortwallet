@@ -1,6 +1,7 @@
 'use strict';
 // Translates a finished English page. Text is cut into sentences at the block tags; a sentence keeps its inline tags as numbered
 // marks: "Change it in <1>Security</1>." A sentence without translation stays in English. Elements with translate="no" are left alone.
+const VOID = new Set(['input', 'img', 'br', 'hr', 'meta', 'link', 'source']);
 const INLINE = new Set(['a', 'strong', 'b', 'em', 'i', 'span', 'code', 'br', 'small', 'sup', 'u']);
 const ATTR = /\b(placeholder|aria-label|title|data-info|data-why|data-label|alt)="([^"]*)"/g;
 const TOKEN = /<!--[\s\S]*?-->|<(script|style|svg|textarea|title)\b[\s\S]*?<\/\1>|<[^>]+>|[^<]+/gi;
@@ -145,6 +146,11 @@ function translateHtml(html, tr) {
         frozen.d += s[1] === '/' ? -1 : 1;
         if (frozen.d === 0) frozen = 0;
       }
+      continue;
+    }
+    if (tag && /\btranslate="no"/.test(s) && VOID.has(n)) {
+      flush();
+      out.push(s);
       continue;
     }
     if (tag && /\btranslate="no"/.test(s) && s[1] !== '/') {

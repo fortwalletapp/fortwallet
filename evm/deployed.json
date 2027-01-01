@@ -1,0 +1,31 @@
+{
+  "about": "Every contract of Fort Wallet that is online, for web/tools/check-contracts.js and for whoever wants to read the chain alone. networks: 1 Ethereum, 10 OP Mainnet, 56 BNB Chain, 137 Polygon, 4663 Robinhood Chain, 8453 Base, 42161 Arbitrum. inside: the contracts that this one made or copies, and the question to ask it for their address. soon: its address is known already, because an address is calculated from the code, and it may not be online yet.",
+  "contracts": [
+    { "name": "FortWalletVaultFactory", "file": "FortWalletVaultFactory.sol", "address": "0xEd8593e762247F811A6cA9edE5f06a6c0b7D8678", "networks": [1, 10, 56, 137, 4663, 8453, 42161], "makes": { "file": "FortWalletVault.sol", "name": "FortWalletVault", "hash": "vaultCodeHash" } },
+    { "name": "FortXPay", "file": "FortXPay.sol", "address": "0x43f2eaa6E5De14353981759676188eAB1F658A24", "networks": [1, 10, 56, 137, 4663, 8453, 42161] },
+    { "name": "FortRules", "file": "FortRules.sol", "address": "0x29A3d6ebEdf1eb51A30dA26d532a8c54c4FA7B2c", "networks": [1, 10, 56, 137, 4663, 8453, 42161] },
+    { "name": "FortPockets", "file": "FortPocket.sol", "address": "0xE2B8651D6eE27100c14118173af5eAE0BC237040", "networks": [56, 4663] },
+    { "name": "FortClaims", "file": "FortClaim.sol", "address": "0xb4733819846789A2eB1b32a0c32fe2a45B14fCCB", "networks": [1, 10, 56, 137, 4663, 8453, 42161] },
+    { "name": "FortPacts", "file": "FortPacts.sol", "address": "0xFed2FC65468EB6908C72fC4fA2A1F6065751e0f6", "networks": [56, 4663], "inside": [{ "ask": "modelsList()", "list": true, "among": ["FortDeal", "FortGoal", "FortCircle", "FortBond", "FortHold", "FortLegacy"] }] },
+    { "name": "FortLock", "file": "FortLock.sol", "address": "0x35d4700999508f6d705283FF277CE52780555181", "networks": [1, 10, 56, 137, 4663, 8453, 42161] },
+    { "name": "FortSales", "file": "FortSale.sol", "address": "0xFebE0a7F9c201Afb01D105E2b0f24a27fBF1Fecb", "networks": [1, 10, 56, 137, 4663, 8453, 42161], "inside": [{ "ask": "model()", "among": ["FortSale"] }] },
+    { "name": "FortAgents", "file": "FortAgent.sol", "address": "0xf8B6aE50142A3e621a038C5fe2c642B9A32Fd2C0", "networks": [10, 56, 137, 4663, 8453, 42161], "inside": [{ "ask": "model()", "among": ["FortAgent"] }] },
+    { "name": "FortLaunch", "file": "FortLaunch.sol", "address": "0x7068AA139206bbbC3ac625EC0820026e6A35F101", "networks": [4663] },
+    { "name": "FortFair", "file": "FortFair.sol", "address": "0x760921970525fb2328c785563A95a492C2E9637F", "networks": [4663] },
+    { "name": "FortHunt", "file": "FortHunt.sol", "address": "0x7092C7cdcaAfF02512f9269181B000025fc454F2", "networks": [4663] },
+    { "name": "FortThanks", "file": "FortThanks.sol", "address": "0x87dF3804C35d4D30251aC8B03d7111890710d5E6", "networks": [4663] },
+    { "name": "FortPayout", "file": "FortPayout.sol", "address": "0x9012791B66B6B8Bc7DadA661CC1d8E41711494C3", "networks": [4663] },
+    { "name": "FortTraders", "file": "FortTrader.sol", "address": "0xD9AF96A0Fc29eFb95535A74Be9E8646e0A2CcDFB", "networks": [8453], "soon": true, "inside": [{ "ask": "model()", "among": ["FortTrader"] }] },
+    { "name": "FortTraders", "file": "FortTrader.sol", "address": "0x34B37110A53df424C0e3e39aa7480c2616C68616", "networks": [4663], "soon": true, "inside": [{ "ask": "model()", "among": ["FortTrader"] }] },
+    { "name": "FortTraders", "file": "FortTrader.sol", "address": "0x3E399e437360e8b1BfC8ee415Fe0245DA7686deE", "networks": [1], "soon": true, "inside": [{ "ask": "model()", "among": ["FortTrader"] }] }
+  ],
+  "nodes": {
+    "1": "https://ethereum-rpc.publicnode.com",
+    "10": "https://optimism-rpc.publicnode.com",
+    "56": "https://bsc-rpc.publicnode.com",
+    "137": "https://polygon-bor-rpc.publicnode.com",
+    "4663": "https://rpc.mainnet.chain.robinhood.com",
+    "8453": "https://base-rpc.publicnode.com",
+    "42161": "https://arbitrum-one-rpc.publicnode.com"
+  }
+}

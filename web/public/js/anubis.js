@@ -43,6 +43,7 @@
     $('#a-out').setAttribute('aria-selected', String(out));
     $('#a-net-lbl').textContent = out ? 'To' : 'From';
     $('#a-get').textContent = '';
+    window.FW.amountUnit($('#a-unit'), sym(), other(), (A.TOKENS[sym()].at[other()] || [])[0]);
   }
   async function refresh() {
     const my = ++seq;

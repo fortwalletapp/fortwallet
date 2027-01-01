@@ -1,0 +1,17 @@
+The chests of Fort City: where they come from, and under which licence
+======================================================================
+
+THE CHEST (chest.bin, chest-s.bin, relief*.webp, look*.webp)
+  "Treasure Chest" by Poly Haven, https://polyhaven.com/a/treasure_chest
+  Licence: CC0 1.0 Universal, no rights reserved: https://creativecommons.org/publicdomain/zero/1.0/
+  Changed here (tools/world/chest/chest.py): far fewer triangles, no rust and no dirt, the metal and the panels told apart, the inside lined, stones on the ornaments.
+
+THE LIGHT AROUND IT (light.webp)
+  "Studio Small 08" by Poly Haven, https://polyhaven.com/a/studio_small_08, same licence.
+  Changed here (tools/world/chest/light.py): darker walls and floor, a few more lamps.
+
+THE REST, drawn for Fort Wallet by programs that are in tools/world/chest/:
+  cut-1.webp, cut-2.webp, cut-3.webp   what is engraved in the panels (cut.py)
+  coin.webp                            the relief of a coin, with the crest of Fort Wallet (coin.py)
+  pile.bin, jump.bin                   where each coin and each stone came to rest, and those that jump out (pile.py: they really fell, in the MuJoCo simulator, which is not in this project)
+  ../img/chest, ../img/badges          photographs of the same chests (shoot.py), and the four badges (medal.py)

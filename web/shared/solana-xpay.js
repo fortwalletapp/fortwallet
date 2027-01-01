@@ -8,6 +8,7 @@ const { base58, base64 } = require('@scure/base');
 
 const SYSTEM = '1'.repeat(32); // also stands for SOL where a mint is expected
 const TOKEN = 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA';
+const TOKEN22 = 'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb';
 const ATA = 'ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL';
 const BUDGET = 'ComputeBudget111111111111111111111111111111';
 const LOADER = 'BPFLoaderUpgradeab1e11111111111111111111111';
@@ -182,9 +183,9 @@ const xpay = {
 const codeOf = (program) => derive([raw(program)], LOADER);
 const token = {
   /** opens the usual token account of `owner`, if it is not there */
-  open: ({ payer, owner, mint }) => ({
+  open: ({ payer, owner, mint, program = TOKEN }) => ({
     program: ATA,
-    keys: [SW(payer), W(ataOf(owner, mint)), R(owner), R(mint), R(SYSTEM), R(TOKEN)],
+    keys: [SW(payer), W(ataOf(owner, mint, program)), R(owner), R(mint), R(SYSTEM), R(program)],
     data: new Uint8Array([1]),
   }),
   approve: ({ owner, source, spender, amount }) => ({
@@ -430,6 +431,7 @@ const seedFrom = (role, secretHex) =>
 module.exports = {
   SYSTEM,
   TOKEN,
+  TOKEN22,
   ATA,
   LOADER,
   BUDGET,

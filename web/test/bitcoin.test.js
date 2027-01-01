@@ -160,7 +160,7 @@ test('account proof: only the key of this address, for this account, verifies', 
   assert.ok(B.verifyProof(k.address, acct, proof));
   assert.ok(!B.verifyProof(other.address, acct, proof));
   assert.ok(!B.verifyProof(k.address, '0x0000000000000000000000000000000000000001', proof));
-  assert.ok(!B.verifyProof(k.address, acct, proof.slice(0, -2) + '00'));
+  assert.ok(!B.verifyProof(k.address, acct, proof.slice(0, -2) + (proof.endsWith('00') ? '01' : '00')));
   assert.ok(!B.verifyProof(k.address, acct, 'zz'));
 });
 

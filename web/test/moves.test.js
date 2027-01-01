@@ -363,6 +363,37 @@ test('traps planted in histories: false tokens, amounts of zero, dust, collectib
       .map((m) => m.known),
     [1, 1]
   );
+  // five cents are more than dust: they stay apart all the same when they come from a copy of somebody one knows, or pays; a real sum is money, whoever sends it
+  const told = d.got.length;
+  const shop2 = `0x333${'0'.repeat(34)}333`;
+  const near = `0x222${'0'.repeat(33)}2222`;
+  d.db
+    .prepare("INSERT INTO transactions (user_id, chain_id, hash, recipient, kind, created_at) VALUES (?, 8453, ?, ?, 'send', 1)")
+    .run(u.id, `0x${'5'.repeat(64)}`, SHOP);
+  n.tx({ from: near, to: USDC, logs: [[USDC, near, ME, 50_000n]] });
+  n.tx({ from: shop2, to: USDC, logs: [[USDC, shop2, ME, 60_000n]] });
+  await d.M.round(true);
+  assert.deepEqual(
+    d
+      .rows(u)
+      .slice(-2)
+      .map((m) => [m.raw, m.known]),
+    [
+      ['50000', 0],
+      ['60000', 0],
+    ]
+  );
+  assert.equal(d.got.length, told, 'nobody is told');
+  n.tx({ from: near, to: USDC, logs: [[USDC, near, ME, 25_000_000n]] });
+  n.tx({ from: A(0x44), to: USDC, logs: [[USDC, A(0x44), ME, 50_000n]] });
+  await d.M.round(true);
+  assert.deepEqual(
+    d
+      .rows(u)
+      .slice(-2)
+      .map((m) => m.known),
+    [1, 1]
+  );
   // a contract that calls itself USDC, bought by mistake: its name says what we know
   n.symbol = 'USDС';
   const other = A(0xfb);

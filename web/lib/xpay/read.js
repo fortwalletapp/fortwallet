@@ -767,4 +767,163 @@ function wish(post, bot) {
     return 'stop';
   return v.length === 1 && /^(start|resume|unstop)$/.test(v[0]) ? 'start' : null;
 }
-module.exports = { read, wish, tokens, number, TWIST, ABOUT, NOT, STORY };
+/** is our name typed or added, and is this a post to read at all? The same question for the three readers below */
+function forUs(post, bot) {
+  return (
+    !(
+      String(post.author_id) === String(bot.id) ||
+      (Array.isArray(post.referenced_tweets) ? post.referenced_tweets : []).some((r) => r && r.type === 'retweeted') ||
+      /^\s*rt @/i.test(post.text)
+    ) &&
+    ((post.entities || {}).mentions || []).some(
+      (m) => m && (String(m.id) === String(bot.id) || String(m.username).toLowerCase() === String(bot.handle).toLowerCase())
+    )
+  );
+}
+
+// "@fortwalletapp check", under a post that sells a token: is it a trap? (lib/tokencheck.js). A few words only: a sentence that merely holds "check" is not a question for us.
+const CHECK = words(
+  'check checks scan verify test analyse analyze inspect honeypot rugcheck vérifie verifie vérifier verifier analyser scanne verifica verificar comprueba comprobar revisa analiza analizar controlla controllare analizza prüfe pruefe prüfen verifique проверь проверить 检查 检测 查 查一下 查询 確認 チェック 확인 체크'
+);
+const TRAP = words(
+  'trap scam scams rug rugpull honeypot legit safe arnaque piège piege fiable sûr estafa trampa seguro truffa trappola sicuro betrug falle sicher golpe confiável развод скам 骗局 蜜罐 安全吗 貔貅'
+);
+const ELSE = words(
+  'out my your our his her their inbox dm dms mail email balance account profile bio link website site app back mate payment mon ma mes ton ta tes votre notre mi tu su mio tuo'
+); // "check out", "check my balance"
+const ASKING = words(
+  "is this it that token coin ca contract a the an one est ce que cette c'est un une es esto este esta è questo questa un'altra ist das der die"
+);
+function asksCheck(post, bot) {
+  if (!forUs(post, bot) || String(post.text).length > 4000) return false;
+  const text = String(post.text)
+    .replace(/https?:\/\/\S+/gi, ' ')
+    .replace(/(?<![0-9a-zA-Z])(?:0x[0-9a-fA-F]{40}|[1-9A-HJ-NP-Za-km-z]{32,44})(?![0-9a-zA-Z])/g, ' ')
+    .replace(/[$#]\p{L}[\p{L}\d_]{0,20}/gu, ' ');
+  const all = tokens(text);
+  if (all.some((t) => t.k === 'num' || t.k === 'usd')) return false;
+  const w = all.filter((t) => t.k !== 'at' && !isNice(t)).map((t) => t.v);
+  if (!w.length || w.length > 8 || w.some((x) => NOT.has(x) || VERBS.has(x))) return false;
+  if (CHECK.has(w[0])) return !(w[1] && ELSE.has(w[1]));
+  return (
+    w.length <= 6 &&
+    w.some((x) => TRAP.has(x)) &&
+    (/[?？]/.test(text) || w.length === 1) &&
+    w.every((x) => TRAP.has(x) || CHECK.has(x) || ASKING.has(x))
+  );
+}
+
+// "$PEPE", "what do you think of $WIF?", "analyse BONK", or an address alone: someone asks about a token (lib/analysis.js). -> { names, strict } or null
+//   bare: nothing but the name or the address. strict: an order ("check", "analyse"). Otherwise it is a question, and in a conversation our name must have been typed by its author
+const OPINION = words(
+  'analysis analyses análisis analisis analisi análise details think opinion opinions thoughts thought view views take about info infos information details detail dyor rate rating score mark review audit audited stats stat chart price prices mcap marketcap cap liquidity holders volume tell explain know good bad solid worth risky risk risks bullish bearish gem buy invest avis penses pense penser dis parle détails détail details note prix cours achat acheter opinión opinion opinas piensas piensa detalles precio riesgo vale comprar parere pensi pensa dettagli prezzo rischio comprare meinung preis risiko opinião acha preço comprar 分析 怎么样 怎麼樣 如何 价格 價格 看法 评价 評價 风险 風險 好吗 好嗎 能买吗 介绍 цена мнение анализ'
+);
+const NONAME = words(
+  'token coin coins tokens crypto one this that them these those it please wallet address contract ca chain network price chart now today new safe scam rug trap and or for with from here there more full complete quick deep'
+); // after "check": never a name
+const DENY = words("don't dont not never no nicht kein nunca jamais mai 别 不要 won't wont can't cant cannot stop cancel annule");
+const ASKME = /\b(give|tell|show|send)\s+(me|us)\b/gi;
+const cashtags = (text) =>
+  [...new Set([...String(text).matchAll(/(?<![\w$])\$([A-Za-z][A-Za-z0-9]{1,11})(?![A-Za-z0-9_])/g)].map((m) => m[1].toUpperCase()))].slice(
+    0,
+    6
+  );
+function asksToken(post, bot) {
+  if (!forUs(post, bot) || String(post.text).length > 4000) return null;
+  const raw = String(post.text)
+    .normalize('NFC')
+    .replace(/https?:\/\/\S+/gi, ' ');
+  const names = cashtags(raw);
+  const bare = raw.replace(/(?<![0-9a-zA-Z])(?:0x[0-9a-fA-F]{40}|[1-9A-HJ-NP-Za-km-z]{32,44})(?![0-9a-zA-Z])/g, ' ');
+  const has = bare !== raw || names.length === 1;
+  const all = tokens(bare.replace(/[$#]\p{L}[\p{L}\d_]{0,20}/gu, ' ').replace(ASKME, ' '));
+  const w = all.filter((t) => t.k !== 'at' && !isNice(t)).map((t) => t.v);
+  if (asksCheck(post, bot)) {
+    const one =
+      !names.length &&
+      w.length === 2 &&
+      CHECK.has(w[0]) &&
+      /^[a-z][a-z0-9]{1,9}$/.test(w[1]) &&
+      !NONAME.has(w[1]) &&
+      !ELSE.has(w[1]) &&
+      !ASKING.has(w[1]) &&
+      !TRAP.has(w[1]) &&
+      !CHECK.has(w[1])
+        ? w[1].toUpperCase()
+        : null;
+    return { names: one ? [one] : names, strict: true };
+  }
+  if (
+    !has ||
+    all.some((t) => t.k === 'num' || t.k === 'usd') ||
+    w.length > 14 ||
+    w.some((x) => DENY.has(x) || VERBS.has(x) || STORY.has(x))
+  )
+    return null;
+  const question = /[?？]/.test(raw) || w.some((x) => OPINION.has(x) || CHECK.has(x) || TRAP.has(x));
+  return question ? { names, strict: false } : w.length ? null : { names, strict: false, bare: true };
+}
+
+// "@fortwalletapp drop 20 USDC for 10 people": an envelope (lib/xpay/drops.js). It only prepares: its author always confirms in the wallet
+const DROP = words(
+  'drop drops airdrop giveaway envelope envelopes redpacket lâche lache lâcher largue distribue distribuer enveloppe reparte repartir reparto sobre sorteo regalo lancia distribuisci distribuire busta 红包 发红包 撒 撒钱 空投'
+);
+const PERSON = words(
+  'people persons person ppl followers follower friends users winners winner accounts wallets replies personnes personne gens amis abonnés gagnants personas persona gente amigos seguidores ganadores persone amici vincitori 人 个人 個人 位 名'
+);
+const LUCKY = words('lucky luck random surprise hasard surprises suerte sorpresa azar fortuna sorte caso 手气 拼手气 运气 随机');
+const FIRST = words('first premiers premières premieres primeros primeras primi prime 前');
+function asksDrop(post, bot) {
+  if (!forUs(post, bot) || String(post.text).length > 4000 || (post.referenced_tweets || []).some((r) => r && r.type === 'replied_to'))
+    return null;
+  const me = String(bot.handle).toLowerCase();
+  const text = String(post.text)
+    .normalize('NFC')
+    .replace(/([\d])(人|个人|個人|位|名)/g, '$1 人 ')
+    .replace(/(红包|空投|撒钱|撒)(?=\S)/g, '$1 ')
+    .replace(/([给前])(?=\d)/g, ' $1 ');
+  const ts = tokens(text);
+  if (ts.length > 80) return null;
+  const said = ts.filter((t) => !(t.k === 'at' && t.v === me));
+  const start = said.findIndex((t) => !isNice(t) && !(t.k === 'word' && /^(a|an|un|une|una|gm|big|new)$/.test(t.v)));
+  if (start < 0 || said[start].k !== 'word' || !DROP.has(said[start].v)) return null;
+  if (said.some((t) => t.k === 'not' || (t.k === 'word' && (NOT.has(t.v) || STORY.has(t.v))))) return null;
+  const list = amounts(ts, null);
+  const people = [];
+  ts.forEach((t, i) => {
+    if (t.k !== 'num') return;
+    const n = ts[i + 1];
+    const n2 = ts[i + 2];
+    const p = ts[i - 1];
+    if (
+      (n && n.k === 'word' && PERSON.has(n.v)) ||
+      (n &&
+        n2 &&
+        n.k === 'word' &&
+        n2.k === 'word' &&
+        (FIRST.has(n.v) || /^(lucky|random|first|new|premiers?)$/.test(n.v)) &&
+        PERSON.has(n2.v)) ||
+      (p && p.k === 'word' && FIRST.has(p.v)) ||
+      (n && n.k === 'word' && FIRST.has(n.v))
+    )
+      people.push(i);
+  });
+  const money = list.filter((a) => a.unit !== '?' && !people.some((i) => i >= a.from && i <= a.to));
+  if (!money.length && !people.length) return null;
+  if (money.length !== 1 || people.length !== 1 || ts.filter((t) => t.k === 'num').length !== 2 || /\p{No}|[^\d\s$][.,]\d/u.test(post.text))
+    return { why: 'dropwords' };
+  const [a] = money;
+  const amount = number(a.n);
+  if (amount === null) return { why: 'dropwords' };
+  if (a.unit === 'EUR') return { why: 'euro' };
+  const net = network(ts, (i) => i >= a.from && i <= a.to);
+  return {
+    amount,
+    unit: a.unit,
+    worth: !!a.worth,
+    net: net ? net.id : null,
+    people: Number(ts[people[0]].v),
+    lucky: said.some((t, i) => t.k === 'word' && LUCKY.has(t.v) && !(said[i + 1] && said[i + 1].k === 'word' && PERSON.has(said[i + 1].v))),
+  }; // "10 lucky people" are people; "10 people, lucky" is a way to share
+}
+module.exports = { asksCheck, asksToken, cashtags, asksDrop, read, wish, tokens, number, TWIST, ABOUT, NOT, STORY };

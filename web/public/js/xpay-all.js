@@ -48,15 +48,12 @@ window.FWAll = (c, rules) => {
     const own = (n.coins || []).find((x) => rules.isCoin(x.token));
     const px = own && own.usd > 0 ? own.usd : null;
     const spare = px ? inUsd(BigInt(n.have || 0), n.chainId, px) : 0;
-    const field = el('label', 'field xl-aside');
     const amount = el('input');
-    amount.type = 'text';
-    amount.inputMode = 'decimal';
-    amount.autocomplete = 'off';
     amount.value = String(
       own && own.on && px ? Math.round(inUsd(BigInt(own.have), n.chainId, px)) : spare >= 4 ? Math.min(20, Math.floor(spare / 2)) : 0
     );
-    field.append(el('span', '', `${net.symbol} to set aside, in dollars. You have ${usd(spare)}`), amount);
+    const field = FW.amountBox(amount, { label: `${net.symbol} to set aside, in dollars. You have ${usd(spare)}`, sign: '$', small: true });
+    field.classList.add('xl-aside');
     const all = (n.coins || []).filter((x) => x.stock).length;
     const more = el('label', 'check xl-stocks');
     const stocks = el('input');

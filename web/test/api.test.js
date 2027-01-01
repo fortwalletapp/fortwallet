@@ -38,7 +38,7 @@ function raw(base, path, { method = 'GET', headers = {}, body } = {}) {
 function start(opts = {}) {
   const app = createApp({ dev: true, dbFile: ':memory:', chains: [], solana: null, stocksEnabled: false, noTimers: true, ...opts }); // stock tokens: their own test (stocks.test.js), offline
   return new Promise((resolve) => {
-    const srv = app.listen(0, () => resolve({ srv, base: `http://127.0.0.1:${srv.address().port}` }));
+    const srv = app.listen(0, () => resolve({ srv, db: app.locals.db, base: `http://127.0.0.1:${srv.address().port}` }));
   });
 }
 const post = (base, path, body, headers = {}) =>
@@ -249,7 +249,7 @@ test('portfolio quick=1: a network that never answers does not hold the balance 
 });
 
 test('chat: names, Fort Guard, reports, mutes, privacy', async (t) => {
-  const { srv, base } = await start();
+  const { srv, db, base } = await start();
   t.after(() => srv.close());
   const users = [];
   for (const name of ['alice', 'bob', 'carol', 'dave']) {
@@ -278,7 +278,7 @@ test('chat: names, Fort Guard, reports, mutes, privacy', async (t) => {
     [C, 'Charlie'],
     [D, 'Delta'],
   ])
-    assert.equal((await post(base, '/api/chat/nickname', { nickname: n }, as(u))).status, 200);
+    assert.equal((await post(base, '/api/chat/nickname', { nickname: n, rules: true }, as(u))).status, 200);
   r = await post(base, '/api/chat/nickname', { nickname: 'alpha' }, as(B));
   assert.equal(r.status, 409, 'name unique, any case');
   r = await post(base, '/api/chat/nickname', { nickname: 'Alpha2' }, as(A));
@@ -329,6 +329,9 @@ test('chat: names, Fort Guard, reports, mutes, privacy', async (t) => {
   assert.equal(r.status, 400);
   for (const u of [B, C]) assert.equal((await (await post(base, '/api/chat/report', { id: firstId }, as(u))).json()).hidden, false);
   await post(base, '/api/chat/report', { id: firstId }, as(B)); // the same member twice counts once
+  r = await (await post(base, '/api/chat/report', { id: firstId }, as(D))).json();
+  assert.equal(r.hidden, false, 'three accounts made a minute ago silence nobody');
+  db.prepare('UPDATE users SET created_at = created_at - 90000000').run();
   r = await (await post(base, '/api/chat/report', { id: firstId }, as(D))).json();
   assert.equal(r.hidden, true);
   // the change reaches clients asking for "what changed since"

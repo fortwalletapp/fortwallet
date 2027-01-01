@@ -5,7 +5,7 @@
 //   the purchase is then run by the network's node (eth_estimateGas) from a wallet that holds the coin, when one is given
 const D = require('../lib/dex');
 const RPC = require('../lib/rpc');
-const N = require('../lib/networks.json');
+const N = [...require('../lib/networks.json'), ...require('../lib/chains').load({})];
 const { AbiCoder } = require('ethers');
 const me = '0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045';
 const Z = '0x0000000000000000000000000000000000000000';

@@ -53,13 +53,13 @@ const bigFrom = (b) => BigInt('0x' + (toHex(b) || '0'));
 const bytes32 = (n) => fromHex(n.toString(16).padStart(64, '0'));
 
 // ---------- keys ----------
-// BIP32 private derivation along m/84'/0'/0'/0/0.
-function deriveKey(seed) {
+// BIP32 private derivation along m/84'/0'/0'/0/0. n: the next addresses of the same words, as any wallet app counts them (an address in reserve, public/js/quantumapp.js).
+function deriveKey(seed, n = 0) {
   let I = hmac(sha512, enc.encode('Bitcoin seed'), seed);
   let k = bigFrom(I.slice(0, 32));
   let chain = I.slice(32);
   if (k === 0n || k >= N) throw new Error('invalid seed');
-  for (const idx of PATH) {
+  for (const idx of [...PATH.slice(0, 4), n]) {
     const data =
       idx >= 0x80000000 ? concat(Uint8Array.of(0), bytes32(k), u32BE(idx)) : concat(secp256k1.getPublicKey(bytes32(k), true), u32BE(idx));
     I = hmac(sha512, chain, data);
@@ -80,7 +80,7 @@ function fromPrivateKey(priv) {
   const pub = secp256k1.getPublicKey(priv, true);
   return { secret: priv, publicKey: pub, address: addressOfPub(pub) };
 }
-const fromSeed = (seed) => fromPrivateKey(deriveKey(seed));
+const fromSeed = (seed, n = 0) => fromPrivateKey(deriveKey(seed, n));
 
 // ---------- addresses ----------
 // The output script of a mainnet address. Throws for anything else (testnet, unknown versions, typos).

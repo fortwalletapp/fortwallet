@@ -17,6 +17,7 @@ const P = require('../public/js/pocketlib');
 const { tidy, poses, LINK } = require('./asks');
 const { makeNames, rootOf, REF } = require('./wallets');
 const { nice } = require('./history');
+const { WHY: WHYNOT } = require('./anycoin');
 const MULTI = '0xcA11bde05977b3631167028862bE2a173976CA11';
 const MC = new Interface([
   'function aggregate3((address target,bool allowFailure,bytes callData)[] calls) payable returns ((bool success,bytes returnData)[])',
@@ -33,7 +34,17 @@ const SOON = ['Solana']; // named on the page as coming, until they are there
 const SOL = 501;
 const show = (a) => (/^0x/i.test(a) ? getAddress(low(a)) : a);
 const HOME = [4663, 46630, 31337]; // where our own token lives: a pocket is paid with it there only, as the price and the pocket are one transaction
-const MONEY = { 4663: ['USDG'], 56: ['USDT', 'USDC'], 46630: ['USDG', 'USDC'], 31337: ['USDC'] }; // besides the coin of the network
+const MONEY = {
+  4663: ['USDG'],
+  56: ['USDT', 'USDC'],
+  8453: ['USDC'],
+  42161: ['USDC'],
+  10: ['USDC'],
+  137: ['USDC'],
+  1: ['USDC'],
+  46630: ['USDG', 'USDC'],
+  31337: ['USDC'],
+}; // the dollars, besides the coin of the network: what pays an opening. Any other token that somebody holds can go in a pocket too (lib/anycoin.js)
 const GAS = 130_000n;
 const MARGIN = 1.3;
 const LEAST = 0.01;
@@ -87,6 +98,9 @@ function mountPockets(
     ours = () => null,
     admins = () => [],
     solana = null /* the pockets of lib/pocketsol.js, or null */,
+    anycoin = null /* lib/anycoin.js: what any token is */,
+    counter = () => null /* lib/counter.js */,
+    used = () => {} /* lib/doors.js: one free try of this section is used */,
     ip,
     env = process.env,
     now = () => Date.now(),
@@ -112,7 +126,9 @@ function mountPockets(
     ),
     get: db.prepare('SELECT * FROM pockets WHERE id = ?'),
     byHash: db.prepare('SELECT * FROM pockets WHERE chain_id = ? AND hash = ?'),
-    opened: db.prepare("UPDATE pockets SET address = ?, token = ?, back_from = ?, fee_most = ?, paid = ?, state = 'open' WHERE id = ?"),
+    opened: db.prepare(
+      "UPDATE pockets SET address = ?, token = ?, back_from = ?, fee_most = ?, paid = ?, symbol = ?, decimals = ?, tp = ?, state = 'open' WHERE id = ?"
+    ),
     wallet: db.prepare('INSERT OR IGNORE INTO pocket_wallets (pocket_id, wallet, most) VALUES (?, ?, ?)'),
     wallets: db.prepare('SELECT wallet, most FROM pocket_wallets WHERE pocket_id = ? ORDER BY rowid'),
     del: db.prepare('DELETE FROM pockets WHERE id = ?'),
@@ -191,6 +207,12 @@ function mountPockets(
   const rpc = (id, method, params, ms = 9000) => RPC.call(chainById(id), method, params, ms);
   const short = (a) => `${a.slice(0, 6)}…${a.slice(-4)}`;
   /** the money a pocket can hold on this network */
+  /** our own token, on its network: always offered, also to a wallet that has none of it yet */ const oursAt = (id) => {
+    const o = ours();
+    return o && Number(o.chainId) === Number(id) && /^0x[0-9a-fA-F]{40}$/.test(o.address)
+      ? { ours: { token: getAddress(o.address.toLowerCase()), symbol: o.symbol, decimals: o.decimals } }
+      : {};
+  };
   function moneyOn(id) {
     if (isSol(id)) return solana ? solana.money : [];
     const c = chainById(id);
@@ -203,8 +225,41 @@ function mountPockets(
         .map((t) => ({ token: getAddress(t.address.toLowerCase()), symbol: t.symbol, decimals: t.decimals })),
     ];
   }
-  const moneyOf = (p) => moneyOn(p.chain_id).find((m) => (m.token === 'native' ? p.token === 'native' : same(m.token, p.token))) || null;
-  const usdPrice = async (id, m) => (m.token === 'native' ? coinUsd(netOf(id)).catch(() => null) : 1);
+  const moneyOf = (p) =>
+    moneyOn(p.chain_id).find((m) => (m.token === 'native' ? p.token === 'native' : same(m.token, p.token))) ||
+    (p.symbol ? { token: p.token, symbol: p.symbol, decimals: p.decimals, tp: p.tp || 0, any: true } : null);
+  const usdPrice = async (id, m) =>
+    m.token === 'native'
+      ? coinUsd(netOf(id)).catch(() => null)
+      : !m.any
+        ? 1
+        : anycoin
+          ? anycoin
+              .of(id, m.token)
+              .then((t) => (t && !t.fake && !t.ad ? t.usd : null))
+              .catch(() => null)
+          : null;
+  /** any money, the usual one or a token that somebody holds. null: it cannot go in a pocket ({ why } when we know). Throws when the network does not answer */
+  async function moneyAt(id, token) {
+    const m = moneyOn(id).find((x) => (x.token === 'native' ? token === 'native' : same(x.token, token)));
+    if (m || !anycoin) return m || null;
+    if (!(isSol(id) ? solana && solana.isAddress(token) : /^0x[0-9a-fA-F]{40}$/.test(String(token)))) return null;
+    const t = await anycoin.of(id, token);
+    return t
+      ? {
+          token: t.token,
+          symbol: t.symbol,
+          name: t.name,
+          decimals: t.decimals,
+          tp: t.tp || 0,
+          usd: t.fake || t.ad ? null : t.usd,
+          any: true,
+          ...(t.why ? { why: t.why } : {}),
+          ...(t.fake ? { fake: true } : {}),
+          ...(t.ad ? { ad: true } : {}),
+        }
+      : null;
+  }
 
   // ---- what opening one costs ----
   /** the ways to pay on this network: { usd, to, ways: [{ token, symbol, decimals, raw, usd, off }], soon, why }. off: how much less than in dollars, in %.
@@ -253,6 +308,18 @@ function mountPockets(
     else Object.assign(out, { why: t.why || 'unknown', half: COST.token, off, symbol: t.symbol });
     return out;
   }
+  /** the same, for somebody: ticket: it was paid beforehand, at the counter */
+  const fare = async (req, id, what = 'pocket') => {
+    const p = await ways(id);
+    const till = p.usd && req.account && counter();
+    return till
+      ? { ...p, counter: what, ...(till.has(req.account.id, what) ? { ticket: till.gift(req.account.id, what) ? 'free' : true } : {}) }
+      : p;
+  };
+  const drop = (p) => {
+    q.del.run(p.id);
+    if (counter() && p.user_id) counter().back(names.root(p.user_id), 'pocket', `${p.chain_id}:${p.hash}`);
+  }; // it never was: what was paid beforehand is good again
   const NOPAY = {
     moving: 'The price of our token is moving too fast to be fair. Pay in dollars, or try again in a minute.',
     unknown: 'The price of our token cannot be read right now. Pay in dollars, or try again in a minute.',
@@ -336,16 +403,26 @@ function mountPockets(
       const x = solana ? await solana.arrive(p).catch(() => 'silent') : 'silent';
       if (x === 'silent') return p;
       if (x === 'wait') {
-        if (now() - p.at > HOUR) q.del.run(p.id);
+        if (now() - p.at > HOUR) drop(p);
         return p;
       }
       if (!x) {
-        q.del.run(p.id);
+        drop(p);
         return null;
       }
       db.exec('BEGIN');
       try {
-        q.opened.run(x.address, x.token, x.backFrom * 1000, String(x.feeMost), x.paid ? 1 : 0, p.id);
+        q.opened.run(
+          x.address,
+          x.token,
+          x.backFrom * 1000,
+          String(x.feeMost),
+          x.paid ? 1 : 0,
+          x.symbol || null,
+          x.decimals ?? null,
+          x.tp || 0,
+          p.id
+        );
         q.born.run(x.born, p.id);
         for (const w of x.wallets) q.wallet.run(p.id, w.address, String(w.most));
         db.exec('COMMIT');
@@ -353,12 +430,13 @@ function mountPockets(
         db.exec('ROLLBACK');
         throw e;
       }
+      used(p.user_id, 'pocket', `${p.chain_id}:${p.hash}`);
       return q.get.get(p.id);
     }
     const r = await rpc(p.chain_id, 'eth_getTransactionReceipt', [p.hash]).catch(() => undefined);
     if (r === undefined) return p;
     if (!r) {
-      if (now() - p.at > HOUR) q.del.run(p.id);
+      if (now() - p.at > HOUR) drop(p);
       return p;
     }
     let e = null;
@@ -374,8 +452,16 @@ function mountPockets(
           }
         }
     const token = e && (same(e.token, P.COIN) ? 'native' : getAddress(e.token));
-    if (!e || !moneyOn(p.chain_id).some((m) => m.token === token) || e.wallets.length > P.LIST) {
-      q.del.run(p.id);
+    let what = null;
+    if (e) {
+      try {
+        what = await moneyAt(p.chain_id, token);
+      } catch {
+        return p;
+      }
+    }
+    if (!e || !what || e.wallets.length > P.LIST) {
+      drop(p);
       return null;
     } // it failed, or it is not a pocket that this page makes
     let paid = p.pay_raw === null;
@@ -396,13 +482,24 @@ function mountPockets(
       }
     db.exec('BEGIN');
     try {
-      q.opened.run(getAddress(e.pocket), token, Number(e.backFrom) * 1000, String(e.feeMost), paid ? 1 : 0, p.id);
+      q.opened.run(
+        getAddress(e.pocket),
+        token,
+        Number(e.backFrom) * 1000,
+        String(e.feeMost),
+        paid ? 1 : 0,
+        what.symbol,
+        what.decimals,
+        0,
+        p.id
+      );
       e.wallets.forEach((w, i) => q.wallet.run(p.id, low(w), String(e.most[i])));
       db.exec('COMMIT');
     } catch (x) {
       db.exec('ROLLBACK');
       throw x;
     }
+    used(p.user_id, 'pocket', `${p.chain_id}:${p.hash}`);
     return q.get.get(p.id);
   }
   const said = (raw, m) => `${nice(raw, m.decimals)} ${m.symbol}`;
@@ -413,7 +510,11 @@ function mountPockets(
     const s = await look(p, true);
     if (s.held <= 0n) return;
     const price = await usdPrice(p.chain_id, m);
-    const people = new Map();
+    if (m.any && price === null) {
+      q.told.run(p.id);
+      return;
+    }
+    /* a token that nobody buys, or that passes for another one: the pocket works, and bothers nobody */ const people = new Map();
     const own = p.user_id ? names.root(p.user_id) : null;
     if (own && q.known3.get(own)) {
       q.told.run(p.id);
@@ -434,9 +535,12 @@ function mountPockets(
     for (const [root, x] of people) {
       const sum = x.sum < s.held ? x.sum : s.held;
       if (sum <= 0n || (price !== null && dollars(sum) < 0.1)) continue;
-      await tell(x.ids.length === 1 ? x.ids[0] : root, 'pocket_for', { name: p.name, amount: said(sum, m) }, '/app/pockets').catch(
-        () => {}
-      );
+      await tell(
+        x.ids.length === 1 ? x.ids[0] : root,
+        m.any && !isSol(p.chain_id) ? 'pocket_for_own' : 'pocket_for',
+        { name: p.name, amount: said(sum, m) },
+        '/app/pockets'
+      ).catch(() => {});
     } // crumbs bother nobody
   }
 
@@ -444,6 +548,7 @@ function mountPockets(
   /** { fee, feeTo, usd } in the money of this pocket, or { why } */
   async function price(id, m) {
     if (isSol(id)) return solana.price(purse);
+    if (m.any) return { why: 'own' }; // the pocket could only pay us back in that token: each wallet pays the network itself
     const c = await chain.costOf(id, GAS);
     if (c.usd === null) return { why: 'busy' };
     if (c.usd > MOST_USD) return { why: 'costly' };
@@ -478,6 +583,7 @@ function mountPockets(
     busy: 'Requests cannot be sent for you right now.',
     costly: 'The network is very expensive right now.',
     empty: 'Requests cannot be sent for you right now.',
+    own: 'For this token, your wallet pays the network fee itself.',
   };
 
   // ---- the pages ----
@@ -528,7 +634,16 @@ function mountPockets(
     if (s && s.closed) out.closed = true;
     const flying = new Set(q.flying.all(p.id).map((x) => x.wallet));
     const family = q.family.all(account.id);
-    Object.assign(out, { token: m.token, symbol: m.symbol, decimals: m.decimals, feeMost: p.fee_most, held: s ? String(s.held) : null });
+    Object.assign(out, {
+      token: m.token,
+      symbol: m.symbol,
+      decimals: m.decimals,
+      ...(m.tp ? { tp: m.tp } : {}),
+      ...(m.any ? { any: true } : {}),
+      ...(m.any && !isSol(p.chain_id) ? { own: true } : {}),
+      feeMost: p.fee_most,
+      held: s ? String(s.held) : null,
+    });
     const line = (a, w) => ({
       address: show(a),
       ...(s && s.wallets.get(a).extra ? { extra: String(s.wallets.get(a).extra) } : {}),
@@ -650,6 +765,7 @@ function mountPockets(
               name: netOf(id).name,
               factory: at(id),
               money: moneyOn(id),
+              ...oursAt(id),
               ...(isSol(id) ? { sol: true, most: solana.LIST } : {}),
             }))
         : [],
@@ -687,13 +803,25 @@ function mountPockets(
   /** what the form needs: what to set aside for the network fees of each wallet, and the price of the coin */
   app.get('/api/pockets/terms', needUser, slow, async (req, res) => {
     const id = Number(req.query.chain);
-    const m = at(id) && moneyOn(id).find((x) => (x.token === 'native' ? req.query.token === 'native' : same(x.token, req.query.token)));
-    if (!m || !may(req.account)) return fail(res, 404, 'Shared pockets are not open here yet.');
+    if (!at(id) || !may(req.account)) return fail(res, 404, 'Shared pockets are not open here yet.');
+    let m;
+    try {
+      m = await moneyAt(id, String(req.query.token || ''));
+    } catch {
+      return fail(res, 503, 'The network did not answer. Try again in a moment.');
+    }
+    if (!m) return fail(res, 404, 'This is not a token of this network.');
+    if (m.why) return fail(res, 409, WHYNOT[m.why]);
+    const said2 = m.any
+      ? { coin: { symbol: m.symbol, decimals: m.decimals, tp: m.tp, ...(m.fake ? { fake: true } : {}), ...(m.ad ? { ad: true } : {}) } }
+      : {};
+    if (m.any && !isSol(id))
+      return res.json({ ok: true, own: true, feeMost: '0', usd: m.usd, one: 0, price: await fare(req, id), ...said2 });
     if (isSol(id)) {
       try {
-        const t = await solana.terms(m.token);
+        const t = await solana.terms(m.token, m.any ? m : undefined);
         return t.feeUsd
-          ? res.json({ ok: true, ...t, price: await ways(id) })
+          ? res.json({ ok: true, ...t, price: await fare(req, id), ...said2 })
           : fail(res, 503, 'The network did not answer. Try again in a moment.');
       } catch {
         return fail(res, 503, 'The network did not answer. Try again in a moment.');
@@ -706,7 +834,7 @@ function mountPockets(
       const raw =
         (BigInt(Math.ceil((each / usd) * 1e8)) * 10n ** BigInt(Math.max(0, m.decimals - 8))) /
         (m.decimals < 8 ? 10n ** BigInt(8 - m.decimals) : 1n);
-      return res.json({ ok: true, feeMost: String(raw > 0n ? raw : 1n), usd, one: c.usd, price: await ways(id) });
+      return res.json({ ok: true, feeMost: String(raw > 0n ? raw : 1n), usd, one: c.usd, price: await fare(req, id) });
     } catch {
       return fail(res, 503, 'The network did not answer. Try again in a moment.');
     }
@@ -729,10 +857,13 @@ function mountPockets(
     if (poses(name) || LINK.test(name)) return fail(res, 400, 'Choose another name: yours, as your friends know you.');
     if (LINK.test(note) || /fort ?wallet|support/i.test(note))
       return fail(res, 400, 'Links, phone numbers and accounts are not allowed in the message.');
-    const cost = await ways(
-      id,
-      moneyOn(id).some((m) => same(m.token, (b.pay || {}).token))
-    );
+    const ticket = (b.pay || {}).ticket === true && !!counter() && counter().has(req.account.id, 'pocket') > 0;
+    const cost = ticket
+      ? { ways: [] }
+      : await ways(
+          id,
+          moneyOn(id).some((m) => same(m.token, (b.pay || {}).token))
+        );
     const want = /^\d{1,40}$/.test(String((b.pay || {}).raw)) ? BigInt(b.pay.raw) : 0n;
     const way = cost.ways.find((w) => same(w.token, (b.pay || {}).token)) || null; // the price moves while one reads: 10 % of it, never more
     if (cost.ways.length && !way)
@@ -755,6 +886,8 @@ function mountPockets(
       if ((isSol(id) ? solana.isAddress(a) : /^0x[0-9a-fA-F]{40}$/.test(a)) && t) labels[low(a)] = t;
     }
     const key = newId();
+    if (ticket && !counter().use(req.account.id, 'pocket', `${id}:${low(b.hash)}`))
+      return fail(res, 409, 'The price has changed. Check again.');
     q.add.run(
       key,
       req.user.id,
@@ -1100,6 +1233,7 @@ function mountPockets(
       name: p.name,
       note: p.note,
       symbol: m ? m.symbol : '',
+      ...(m && m.any && !isSol(p.chain_id) ? { own: true } : {}),
       network: (netOf(p.chain_id) || {}).name || '',
       test: testUsd !== null,
       reported: q.reports.get(p.id).n >= 3,
@@ -1142,6 +1276,27 @@ function mountPockets(
     at,
     may,
     open: openToAll,
+    /** for the pockets to claim from (lib/claims.js) */ base: {
+      netOf,
+      isSol,
+      addressOf,
+      oursAt,
+      moneyAt,
+      usdPrice,
+      agreed,
+      unsigned,
+      testUsd,
+      names,
+    },
+    /** for the pacts (lib/pacts.js): the same prices, the same money */ fares: {
+      ways,
+      fare,
+      moneyOn,
+      NOPAY,
+      OFF,
+      to: COST.to,
+      usd: COST.usd,
+    },
     /** did this person take this money from a pocket themselves? */ taken: (userId, hash) => !!q.known.get(names.root(userId), hash),
     places: (userId) => q.places.all(names.root(userId)).map((r) => low(r.address)),
     /** hash -> the pocket it came from, for the history */ tags: (userId) =>

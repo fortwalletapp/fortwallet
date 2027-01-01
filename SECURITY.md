@@ -21,7 +21,7 @@ agree, we will thank you by name when the fix is published. We do not pay reward
 - Anything that lets someone read a key, recovery words or a password, or sign in someone's place.
 - Anything that makes the screen show something else than what is signed.
 - Anything that lets the server, or someone who has taken it over, do more than [docs/SECURITY-MODEL.md](docs/SECURITY-MODEL.md) says.
-- The contracts in `evm/src/` and the programs in `solana/xpay/` and `solana/pocket/`.
+- The contracts in `evm/src/` and the programs in `solana/xpay/` and `solana/pocket/`. Those that are online: [docs/CONTRACTS.md](docs/CONTRACTS.md).
 - The extension: what a site can obtain from it without your agreement.
 
 ## The rules

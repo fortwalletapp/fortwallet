@@ -50,12 +50,34 @@ Within these limits, a hacked server could send money to the wrong person. Someo
 People can also choose to let their own address follow these limits (`FortRules.sol`, EIP-7702). A flaw in that contract could reach everything
 at that address. The page says it before the signature, and one button undoes it.
 
+## Programs that pay or trade for you: the limits are in a contract
+
+Three things can act while you sleep. Each one is off until you switch it on, and none of them ever has the key of your wallet.
+
+| | What it can do | What it can never do | At worst, if its key is stolen |
+| --- | --- | --- | --- |
+| **An agent** (`evm/src/FortAgent.sol`) | Pay from a pocket of its own, so much at a time and so much in 24 hours, perhaps only to the people of your list | Go over these limits, or touch the rest of your wallet | It takes what it could pay, until you stop it |
+| **A token bot with real money** (`evm/src/FortTrader.sol`) | Buy and sell tokens from a pocket of its own, so much at a time and so much in 24 hours. What it sells comes back to the pocket | Send the money of the pocket to an address | Through false pools, it takes what it could spend in a day, and sells badly what is there, until you stop it |
+| **A bot of Fort Perps** | Open and close positions on your account of Hyperliquid, for 180 days at most | Withdraw: Hyperliquid refuses it to this kind of key | It trades badly with what is on that account, until you take the permission back |
+
+- The key of an **agent** is made in your browser, and locked with a secret that goes to the agent and that we do not keep. Our database holds locked keys only.
+- The keys of the **token bots** and of the bots of **Fort Perps** are on our server, because a program has to sign when nobody is there. They are locked with a
+  secret that is in a file beside the database, never in it. Someone who took over the whole server would hold them, within the limits above.
+- You can stop each of them, and take the money back, with your own wallet and without us.
+- A bot can lose. The limits protect from a thief, not from a market. Put in it only what you can lose.
+
+## Private messages
+
+They are sealed on the device of the one who writes, for the devices of both people, and opened there, with two locks: P-256 and ML-KEM-1024. Our server carries
+envelopes that it cannot open. It knows who wrote to whom, and when, for thirty days. It also hands out the public keys: a server that lied could give a wrong one.
+Do not write there what nobody must ever read.
+
 ## What you have to trust
 
 We prefer to say it clearly.
 
 - **The page that your browser loads.** This is true for every wallet on the web: someone who controlled the server could send you a page that
-  steals your password. `npm run check:site` compares what the site sends you with this repository. The browser extension has its own code,
+  steals your password. `npm run check:site` compares what the site sends you with this repository, and `npm run check:contracts` does it for the contracts. The browser extension has its own code,
   which the stores publish; only its side panel shows the site.
 - **What the server reads for you.** Balances and prices come from public nodes, through the server. Before a large deal, look at the explorer:
   the wallet gives the link.

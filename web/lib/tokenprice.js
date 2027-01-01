@@ -19,8 +19,9 @@ function makeTokenPrice({ live, chainId = 4663, pools, route, keep = 15_000, now
     const same = l.find((x) => real / x.usd >= LOW && real / x.usd <= HIGH);
     return same ? { usd: same.usd } : { why: 'moving' };
   }
-  /** { token, symbol, decimals, usd } or { ..., why: 'moving' | 'unknown' }; null when there is no such token on this network */
-  return async function price(id) {
+  /** { token, symbol, decimals, usd } or { ..., why: 'moving' | 'unknown' }; null when there is no such token on this network. Asked without a network, it is the one of the token:
+   *  from 30 to 31 December 2026 most callers asked so, always heard "nothing", and nobody could pay in our token outside of the pockets and the bets */
+  return async function price(id = chainId) {
     const t = live();
     if (!t || t.chainId !== chainId || Number(id) !== chainId) return null;
     const base = { token: t.address, symbol: t.symbol, decimals: t.decimals };

@@ -374,6 +374,48 @@ test('answers: short enough, no link, only their author is called, and those who
       if (['paid', 'held', 'wait'].includes(code)) assert.ok(t.includes('anotherfifteenc') && t.includes('@fifteencharacte'), t);
     }
 });
+test('names that look alike: caught whoever writes them, without crying wolf', () => {
+  const { alike, twin } = require('../lib/xpay/twins');
+  for (const [a, b] of [
+    ['pau1', 'paul'],
+    ['paul_', 'paul'],
+    ['PauI', 'paul'],
+    ['e1onmusk', 'elonmusk'],
+    ['elonrnusk', 'elonmusk'],
+    ['elonmuskk', 'elonmusk'],
+    ['elonmsuk', 'elonmusk'],
+    ['vitalikbuterln', 'VitalikButerin'],
+    ['realpaulsmith', 'paulsmith'],
+    ['paulsmith_official', 'paulsmith'],
+    ['fortwa1letapp', 'fortwalletapp'],
+    ['vveb3dev', 'web3dev'],
+    ['sarah99', 'sarah98'],
+  ]) {
+    assert.ok(alike(a, b), `${a} ${b}`);
+    assert.ok(alike(b, a), `${b} ${a}`);
+  }
+  for (const [a, b] of [
+    ['bob', 'bab'],
+    ['alice', 'bruno'],
+    ['paul', 'saul'],
+    ['marie', 'martin'],
+    ['dana', 'diana'],
+    ['jean', 'joan'],
+    ['cryptoking', 'cryptoqueen'],
+    ['john', 'johnny'],
+    ['anna', 'hanna'],
+  ])
+    assert.ok(!alike(a, b), `${a} ${b}`);
+  const known = [
+    { id: '1', handle: 'paul' },
+    { id: '2', handle: 'pau1' },
+  ];
+  assert.equal(twin('PAUL', '1', known), null, 'the person already paid');
+  assert.equal(twin('pau1', '2', known), null, 'both are known');
+  assert.equal(twin('pauI', '3', known).id, '1');
+  assert.equal(twin('zoe', '4', known), null);
+  assert.equal(twin('paul', '5', known).id, '1', 'the same name, taken by another account');
+});
 test('posts: an answer pays the author of the post answered, unless someone is named', () => {
   assert.equal(say('@alice @fortwalletapp tip 2$', ANSWER), 'clear 2 USD alice (answered)');
   assert.equal(say('@alice @fortwalletapp send 5 usdc to @carol', ANSWER), 'clear 5 USDC carol');

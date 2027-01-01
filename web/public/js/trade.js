@@ -9,13 +9,32 @@
   const REFRESH_S = 30;
   const NATIVE = { evm: '0x0000000000000000000000000000000000000000', sol: '11111111111111111111111111111111' };
   const root = $('#trade');
+  if (!root) return;
+  const QUICK = root.dataset.quick === '1'; // beside a chart, for one token already chosen (public/js/token.js)
+  const tellPage = (what, more = {}) => {
+    if (QUICK) document.dispatchEvent(new CustomEvent('fw:trade', { detail: { what, side: st.side, ...more } }));
+  };
   const BUY = root.dataset.mode === 'buy'; // the "Buy a token" screen: one network, a pasted contract address
   const SLIP_MAX = BUY ? 0.2 : 0.03;
   const SLIP_KEY = BUY ? 'fw-slippage-buy' : 'fw-slippage';
-  const show = (step) =>
+  /** one step at a time. The next ones are shorter than the form: they are read from their top, and whoever comes back finds the form where they left it (seen in a film of 1 January: the foot of the page showed for half a second) */
+  let was = 0;
+  const show = (step) => {
+    const o = root.querySelector('[data-step]:not([hidden])');
+    const from = o && o.dataset.step;
+    if (from === 'form' && step !== 'form') was = window.scrollY;
     root.querySelectorAll('[data-step]').forEach((e) => {
       e.hidden = e.dataset.step !== step;
     });
+    if (QUICK || from === step) return;
+    if (step === 'form') {
+      if (was) window.scrollTo({ top: was, behavior: 'instant' });
+      was = 0;
+      return;
+    }
+    const t = root.getBoundingClientRect().top - 84;
+    if (t < 0) window.scrollTo({ top: Math.max(0, window.scrollY + t), behavior: 'instant' });
+  };
   const el = (tag, cls, text) => {
     const e = document.createElement(tag);
     if (cls) e.className = cls;
@@ -68,7 +87,7 @@
       body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
     });
     const j = await r.json();
-    if (j.error) throw new Error(j.error.message || 'Network error');
+    if (j.error) throw new Error(window.FW.brief(j.error.message));
     return j.result;
   };
   const own = (id) => (id === SOL_ID ? me.solAddress : me.address);
@@ -162,10 +181,36 @@
   }
 
   // ---------------- what the user holds (same list as the wallet page) ----------------
+  // What is ready comes at once, the slow networks follow: nobody waits for all of them before the form can be used
   let held = null;
-  async function holdings() {
-    if (held) return held;
-    const pf = await api('GET', '/api/portfolio');
+  let heldJob = null;
+  let heldNo = 0;
+  function holdings() {
+    if (held) return Promise.resolve(held);
+    if (heldJob) return heldJob;
+    const no = (heldNo += 1);
+    const again = (n) =>
+      setTimeout(async () => {
+        if (no !== heldNo) return;
+        const pf = await api('GET', '/api/portfolio?quick=1').catch(() => null);
+        if (no !== heldNo) return;
+        if (pf) {
+          bagOf(pf);
+          if (BUY) fillPay().catch(() => {});
+        }
+        if ((!pf || pf.updating) && n < 9) again(n + 1);
+      }, 2000);
+    heldJob = api('GET', '/api/portfolio?quick=1')
+      .then((pf) => {
+        if (pf.updating) again(0);
+        return bagOf(pf);
+      })
+      .finally(() => {
+        heldJob = null;
+      });
+    return heldJob;
+  }
+  function bagOf(pf) {
     const m = new Map();
     for (const row of pf.chains)
       for (const a of row.assets) {
@@ -316,13 +361,16 @@
       if (st.from !== t) return;
       st.balance = b;
       $('#from-balance').textContent = `${fmtUnits(b, t.decimals, 6)} ${t.symbol}`;
+      if (st.part && st.share) st.share(st.part);
     } catch {
       $('#from-balance').textContent = 'Balance unavailable';
     }
     renderButton();
   }
   const price = (t) => (t && t.priceUSD ? Number(t.priceUSD) : 0);
-  // The amount in the token's smallest unit, whether the user types tokens or dollars.
+  // The amount in the token's smallest unit, whether the user types tokens or dollars. Dollars are turned into tokens once for each price asked: every answer brings a new price of the
+  // token paid, which would change the amount, and make that very answer look outdated.
+  let pinned = null;
   function amountRaw() {
     const t = st.from;
     const v = $('#amount').value.trim();
@@ -331,9 +379,19 @@
     const d = Number(window.FW.readNum(v));
     const p = price(t);
     if (!(d > 0) || !p) return null;
-    return parseUnits((d / p).toFixed(Math.min(t.decimals, 12)), t.decimals);
+    if (pinned && pinned.v === v && pinned.t === t.address && pinned.c === fromId()) return pinned.raw;
+    pinned = { v, t: t.address, c: fromId(), raw: parseUnits((d / p).toFixed(Math.min(t.decimals, 12)), t.decimals) };
+    return pinned.raw;
+  }
+  /** beside a chart, amounts are typed in dollars as long as nobody chose otherwise */
+  function dollars() {
+    if (!QUICK || $('#amount').value || !price(st.from)) return;
+    st.usdMode = true;
+    $('#amount').placeholder = '0';
+    showFromUsd();
   }
   function showFromUsd() {
+    $('#amount').parentElement.dataset.usd = st.usdMode ? '1' : '';
     const raw = amountRaw();
     const t = st.from;
     if (st.usdMode) $('#from-usd').textContent = raw ? `${fmtUnits(raw, t.decimals, 6)} ${t.symbol}` : `0 ${t ? t.symbol : ''}`;
@@ -527,6 +585,7 @@
     return quote;
   }
   async function fetchQuote(force) {
+    if (force) pinned = null;
     const raw = amountRaw();
     if (anubisWay()) {
       st.quote = null;
@@ -618,7 +677,18 @@
       note: `${!ok ? 'The bridge of Anubis Chain works only with Ethereum, BNB Chain and Polygon.' : !fits ? 'The bridge of Anubis Chain takes only DAI, USDT and USDC. Swap to DAI first.' : `Anubis Chain has its own bridge. It gives the same token on the other side (${sym} for ${sym}), and its risks are shown before you sign.`}`,
     };
   }
+  /** a long amount is written smaller, never cut: on a telephone, "158.96…" says nothing of what one receives */
+  const fit = () => {
+    for (const e of [$('#amount'), $('#out-amount')]) {
+      e.style.fontSize = '';
+      const w = e.clientWidth;
+      const full = e.scrollWidth;
+      if (w && full > w + 1) e.style.fontSize = `${Math.max(14, Math.floor((parseFloat(getComputedStyle(e).fontSize) * w) / full))}px`;
+    }
+  };
+  addEventListener('resize', fit);
   function renderButton() {
+    fit();
     const way = anubisWay();
     if (way) {
       const g = $('#go');
@@ -635,7 +705,7 @@
     let text = BUY ? (st.side === 'sell' ? 'Review the sale' : 'Review the purchase') : isBridge() ? 'Review bridge' : 'Review swap';
     let off = false;
     if (BUY && !(st.side === 'sell' ? st.from : st.to)) {
-      text = 'Paste a token address';
+      text = QUICK ? 'Reading the token…' : 'Paste a token address';
       off = true;
     } else if (!st.from || !st.to) {
       text = 'Choose tokens';
@@ -655,6 +725,7 @@
     }
     b.textContent = text;
     b.disabled = off;
+    if (QUICK) $('#tk-fund').hidden = !(st.side === 'buy' && st.balance !== null && (st.balance === 0n || (raw && raw > st.balance)));
     if (st.error && !st.loading) $('#trade-error').textContent = st.error;
   }
 
@@ -691,14 +762,6 @@
   }
   function feeLine(q) {
     const h = cfg.holder;
-    const lifi = !(q && q.direct) && !(cfg.direct || []).includes(fromId());
-    const next = lifi && h && h.next && h.next.fee < cfg.fee ? h.next : null;
-    const hrs = next ? Math.max(1, Math.ceil((next.at - Date.now()) / 3600_000)) : 0;
-    $('#hold-line').hidden = !next;
-    if (next)
-      $('#hold-line').textContent = next.fee
-        ? `You hold ${h.name}: your fee goes down to ${pct(next.fee, 2)} in about ${hrs} h.`
-        : `You hold ${h.name}: no more Fort Wallet fee in about ${hrs} h.`;
     if (q && q.direct)
       $('#fee-line').textContent =
         `Straight to ${q.direct.name}: no Fort Wallet fee, no routing fee. The exchange keeps its usual fee, already in the price.`;
@@ -730,6 +793,7 @@
     const ft = st.from;
     const tt = st.to;
     out.textContent = nice(num(e.toAmount, tt.decimals));
+    fit();
     $('#to-usd').textContent = e.toAmountUSD ? money(Number(e.toAmountUSD)) : '';
     const fa = num(e.fromAmount, ft.decimals);
     const ta = num(e.toAmount, tt.decimals);
@@ -795,6 +859,14 @@
     trap: 'This looks like a trap: you may never be able to sell it',
     unknown: 'Could not test a sale of this token',
   };
+  const soon = (s) =>
+    new Date(s * 1000).toLocaleString(document.documentElement.lang || undefined, {
+      weekday: 'short',
+      day: 'numeric',
+      month: 'short',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
   const TRAP_NOTE = {
     'sim-stuck': () => 'We simulated a purchase then a sale on the blockchain: the purchase works, the sale fails.',
     'sim-ok': () => 'We simulated a purchase then a sale on the blockchain just now: both work.',
@@ -812,6 +884,8 @@
     blacklist: () => 'Its owner can stop chosen wallets from selling.',
     mintable: () => 'New tokens can still be created, which can crash the price.',
     hook: () => 'A program chosen by its creator runs at every transfer, and can refuse it.',
+    'not-open': (v) => `It is not open yet: nobody can buy it before ${soon(v)}.`,
+    'small-part': (v) => `Until ${soon(v.until)}, a wallet that buys cannot hold more than ${v.most}% of it.`,
   };
   const trapOf = async (id, address) => {
     try {
@@ -831,7 +905,7 @@
     const t = await trapOf(id, address);
     if (!st.info || !sameAddr(id, st.info.address, address)) return;
     box.className = `trap-box trap-${t.level}`;
-    $('#b-trap-title').textContent = TRAP_TITLE[t.level] || TRAP_TITLE.unknown;
+    $('#b-trap-title').textContent = t.notes.some(([k]) => k === 'not-open') ? 'Not open yet' : TRAP_TITLE[t.level] || TRAP_TITLE.unknown;
     $('#b-trap-notes').replaceChildren(...trapWords(t).map((x) => el('li', '', x)));
   }
 
@@ -964,7 +1038,8 @@
         });
       if (lv === 'danger') risk = true;
     }
-    if (fromId === 4663 || toId === 4663)
+    const loose = (id, x) => id === 4663 && (x.unverified || x.flagged);
+    /* said of a token that no list knows, not of dollars */ if (loose(fromId, fromTok) || loose(toId, toTok))
       checks.push({
         level: 'info',
         title: 'Robinhood Chain launchpad tokens',
@@ -1332,6 +1407,7 @@
         const provider = window.FW.provider(f);
         const signer = wallet.connect(provider);
         let nonce;
+        let need = 0n;
         if (plan.approval) {
           $('#sending-title').textContent = 'Approving the exact amount…';
           const a = await signer.sendTransaction({
@@ -1342,7 +1418,7 @@
           const r = await provider.waitForTransaction(a.hash, 1, 180_000);
           if (!r || r.status !== 1) throw new Error('The approval failed. Nothing was traded.');
           nonce = a.nonce + 1; // the next one, whatever a slower node says
-          await provider
+          need = await provider
             .estimateGas({
               from: me.address,
               to: q.transactionRequest.to,
@@ -1357,7 +1433,7 @@
         if (!plan.approval) {
           // last check, right before signing: the network must still accept this route
           $('#sending-title').textContent = 'Checking the route one last time…';
-          await provider.estimateGas({ from: me.address, to: tr.to, data: tr.data, value: tr.value || 0 }).catch(() => {
+          need = await provider.estimateGas({ from: me.address, to: tr.to, data: tr.data, value: tr.value || 0 }).catch(() => {
             throw new Error('The network says this route would fail now. Nothing was sent. Cancel and get a new price.');
           });
         }
@@ -1366,7 +1442,7 @@
           to: tr.to,
           data: tr.data,
           value: tr.value ? BigInt(tr.value) : 0n,
-          gasLimit: tr.gasLimit ? (BigInt(tr.gasLimit) * 12n) / 10n : undefined,
+          gasLimit: window.FW.gasFor(tr.gasLimit, need),
           chainId: f,
           ...(nonce === undefined ? {} : { nonce }),
         });
@@ -1414,6 +1490,7 @@
           ? 'Waiting for the network…'
           : `Bridging to ${byId.get(t).name}, ${minutes(q.estimate.executionDuration)}. You can leave this page: it continues without you.`;
       show('sent');
+      tellPage('sent', { hash });
       if (f === SOL_ID && f === t) pollSol(hash, 0);
       if (f !== t) pollBridge(hash, f, t, 0);
     } catch (ex) {
@@ -1430,6 +1507,7 @@
   function setStatus(s, extraText) {
     const done = s === 'DONE';
     const failed = s === 'FAILED';
+    if (done || failed) tellPage(done ? 'done' : 'failed');
     $('#sent-title').textContent = done ? 'Completed' : failed ? 'Failed' : $('#sent-title').textContent;
     $('#sent-status').textContent = done
       ? 'Done. The tokens are in your wallet.'
@@ -1730,14 +1808,26 @@
       : "Like in MetaMask: choose the network, paste the token's contract address (CA), then the amount you pay. ";
     $('#b-ca-lbl').textContent = sell ? 'Token to sell: contract address (CA)' : 'Token to buy: contract address (CA)';
     $('#b-pay-lbl').textContent = sell ? 'Receive' : 'Pay with';
-    try {
-      const u = new URL(location.href);
-      if (sell) u.searchParams.set('side', 'sell');
-      else u.searchParams.delete('side');
-      history.replaceState(null, '', u);
-    } catch {
-      /* ignore */
+    // beside a chart the token stays the same: the two sides change places at once, and the list of what one can pay with follows
+    if (QUICK && st.from && st.to) {
+      const f = st.from;
+      st.part = null;
+      $('#amount').value = '';
+      setSide('from', st.to);
+      setSide('to', f);
+      dollars();
+      fillPay().catch(() => {});
+      return Promise.resolve();
     }
+    if (!QUICK)
+      try {
+        const u = new URL(location.href);
+        if (sell) u.searchParams.set('side', 'sell');
+        else u.searchParams.delete('side');
+        history.replaceState(null, '', u);
+      } catch {
+        /* ignore */
+      }
     st.from = null;
     st.to = null;
     setSide('from', null);
@@ -1889,6 +1979,115 @@
     });
   }
 
+  // ---------------- beside a chart: amounts in one press ----------------
+  if (QUICK) {
+    const quick = $('#tk-quick');
+    const showQuick = () =>
+      quick.querySelectorAll('button').forEach((b) => {
+        b.hidden = (st.side === 'sell') === !!b.dataset.usd;
+        b.setAttribute('aria-pressed', 'false');
+      });
+    const press = (b) => quick.querySelectorAll('button').forEach((x) => x.setAttribute('aria-pressed', String(x === b)));
+    quick.addEventListener('click', (e) => {
+      const b = e.target.closest('button');
+      const t = st.from;
+      if (!b || !t) return;
+      press(b);
+      if (b.dataset.usd) {
+        dollarsIn(b.dataset.usd);
+        return;
+      }
+      share(Number(b.dataset.part));
+    });
+    /** so many dollars of what one pays with */ const dollarsIn = (v) => {
+      const t = st.from;
+      if (!t || !price(t)) {
+        if (t) $('#trade-error').textContent = `No dollar price for ${t.symbol}: type the amount in ${t.symbol}.`;
+        return false;
+      }
+      st.usdMode = true;
+      $('#amount').placeholder = '$0';
+      $('#amount').value = String(v);
+      changed(true);
+      return true;
+    };
+    /** a part of what is held. Pressed before the balance is known: done as soon as it is */
+    const share = (part) => {
+      const t = st.from;
+      st.part = null;
+      if (!t || st.balance === null) {
+        st.part = part;
+        return;
+      }
+      if (part === 100) $('#max').click();
+      else {
+        st.usdMode = false;
+        $('#amount').placeholder = '0';
+        $('#amount').value = ethers.formatUnits((st.balance * BigInt(part)) / 100n, t.decimals);
+        changed(true);
+      }
+      press(quick.querySelector(`[data-part="${part}"]`));
+    };
+    st.share = share;
+    $('#amount').addEventListener('input', () => {
+      st.part = null;
+      press(null);
+    });
+    $('#sent-again').addEventListener('click', () => {
+      setBusy($('#sign-form'), false);
+      $('#sent-link').hidden = false;
+      $('#amount').value = '';
+      press(null);
+      show('form');
+      showBalance();
+      changed();
+      dollars();
+    });
+    window.FW.quick = {
+      dollars: (v) => {
+        const b = quick.querySelector(`[data-usd="${v}"]`);
+        const ok = dollarsIn(v);
+        if (ok) press(b);
+        return ok;
+      },
+      side: async (s) => {
+        if (st.side !== s) await setTradeSide(s);
+        showQuick();
+        tellPage('side');
+      },
+      now: () => st.side,
+      ready: () => root.dataset.ready === '1',
+    };
+    for (const [id, s] of [
+      ['#b-tab-buy', 'buy'],
+      ['#b-tab-sell', 'sell'],
+    ])
+      $(id).addEventListener('click', () => {
+        st.side = s;
+        showQuick();
+        tellPage('side');
+      });
+  } else if ($('#sw-parts')) {
+    // the page of the exchanges: a part of what one has
+    const l = $('#sw-parts');
+    const press = (n) => l.querySelectorAll('button').forEach((x) => x.setAttribute('aria-pressed', String(Number(x.dataset.part) === n)));
+    $('#amount').addEventListener('input', () => press(0));
+    l.addEventListener('click', (e) => {
+      const b = e.target.closest('[data-part]');
+      const t = st.from;
+      if (!b || !t || st.balance === null) return;
+      const n = Number(b.dataset.part);
+      if (n === 100) $('#max').click();
+      else {
+        st.usdMode = false;
+        $('#amount').placeholder = '0';
+        $('#amount').value = ethers.formatUnits((st.balance * BigInt(n)) / 100n, t.decimals);
+        changed(true);
+      }
+      press(n);
+    });
+  }
+
   // ---------------- start ----------------
   async function defaults(side) {
     const id = side === 'from' ? fromId() : toId();
@@ -1931,9 +2130,14 @@
       FW.decorateSelect($('#b-net'), (v) => FW.netUrl(byId.get(Number(v))));
       for (const s of ['#b-pay', '#b-held'])
         FW.decorateSelect($(s), (v, o) => (v ? FW.tokenUrl(Number($('#b-net').value), v, o.textContent.split(' ')[0]) : null));
-      const pc = Number(p.get('chain'));
+      const pc = Number(root.dataset.chain || p.get('chain'));
       if (byId.has(pc)) $('#b-net').value = String(pc);
-      if (p.get('ca')) $('#b-ca').value = p.get('ca');
+      else if (QUICK) {
+        root.dataset.away = '1';
+        tellPage('away');
+        return;
+      } // this wallet has no address on that network
+      if (root.dataset.ca || p.get('ca')) $('#b-ca').value = root.dataset.ca || p.get('ca');
       $('#from-chain').value = $('#b-net').value;
       $('#to-chain').value = $('#b-net').value;
     }
@@ -1982,6 +2186,11 @@
     });
     window.FW.unlock.hint($('#password'));
     root.dataset.ready = '1';
+    dollars();
+    if (QUICK) {
+      if (st.side === 'sell') await window.FW.quick.side('sell');
+      tellPage('ready');
+    }
   })().catch(() => {
     $('#trade-error').textContent = 'Could not load. Reload the page.';
   });

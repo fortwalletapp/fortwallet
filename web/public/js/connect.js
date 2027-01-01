@@ -100,6 +100,13 @@
         const b = el('div');
         b.append(el('strong', '', k.title));
         if (k.detail) b.append(el('p', 'small', k.detail));
+        if (k.link) {
+          const a = el('a', 'small', k.link[1]);
+          a.href = k.link[0];
+          a.target = '_blank';
+          a.rel = 'noopener';
+          b.append(a);
+        }
         li.append(i, b);
         return li;
       })
@@ -435,6 +442,17 @@
     list();
     for (const r of kit.getPendingSessionRequests() || []) line(() => request({ ...r, verifyContext: r.verifyContext }));
     $('#wc-root').dataset.ready = 'on';
+    const from = /^#wc=(.+)$/.exec(location.hash);
+    if (from) {
+      history.replaceState(null, '', location.pathname);
+      let u = '';
+      try {
+        u = decodeURIComponent(from[1]);
+      } catch {
+        /* not ours */
+      }
+      await pair(u);
+    } // opened from the list of wallets of a site
   })().catch(() => {
     say('WalletConnect could not start. Reload the page, or try again later.', true);
     $('#wc-root').dataset.ready = 'error';

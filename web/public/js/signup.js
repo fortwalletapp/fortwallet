@@ -229,12 +229,42 @@
 
   // the second lock: proposed once, refused in one press, and never asked again (it stays in "Devices and password")
   const next = new URLSearchParams(location.search).get('next') || '';
-  const [, way, number] = next.match(/^(pay|pocket)-([2-9A-HJ-NP-Za-km-z]{16})$/) || []; // someone came to pay a request, for a shared pocket (only its number is kept), or for the token of the home page
+  const [, way, number] = next.match(/^(pay|pocket|pact|claim|agent)-([2-9A-HJ-NP-Za-km-z]{16})$/) || []; // someone came to pay a request, for a shared pocket (only its number is kept), or for the token of the home page
+  const mk = next === 'market' ? [] : next.match(/^market-([a-z0-9]{2,20})-([0-9A-Za-z]{32,44})$/);
   let login = null;
   const enter = () => {
     login = null;
-    location.href =
-      way === 'pay' ? `/app/send?ask=${number}` : way === 'pocket' ? `/app/pockets?p=${number}` : next === 'token' ? '/app/token' : '/app';
+    location.href = mk
+      ? `/app/market${mk[1] ? `/${mk[1]}/${mk[2]}` : ''}`
+      : way === 'pay'
+        ? `/app/send?ask=${number}`
+        : way === 'claim'
+          ? `/claim/${number}`
+          : way === 'agent'
+            ? `/app/agents/connect?r=${number}`
+            : next === 'bots'
+              ? '/app/bots'
+              : next === 'agents'
+                ? '/app/agents'
+                : way === 'pocket' || way === 'pact'
+                  ? `/app/${way}s?p=${number}`
+                  : next === 'token'
+                    ? '/app/token'
+                    : next === 'locks'
+                      ? '/app/locks'
+                      : next === 'launch'
+                        ? '/app/launch'
+                        : /^sale(-\d{1,12})?$/.test(next)
+                          ? `/app/sale${next.length > 4 ? `?n=${next.slice(5)}` : ''}`
+                          : next === 'bet'
+                            ? '/app/bet'
+                            : next === 'world'
+                              ? '/app/world'
+                              : next === 'perps'
+                                ? '/app/perps'
+                                : next === 'share'
+                                  ? '/app/claim#sale'
+                                  : '/app';
   };
   $('#code-yes').addEventListener('click', async (e) => {
     const b = e.target;

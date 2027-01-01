@@ -81,6 +81,104 @@ test('trap check: what the security database says becomes a level', async () => 
     'no answer is said, never "fine"'
   );
 });
+test('trap check in a pool of Uniswap v4: its rules are found, then bought and sold in the simulation', async () => {
+  const { AbiCoder } = require('ethers');
+  const { poolOf, V4 } = require('../lib/trap');
+  const { code4 } = require('../lib/roundtrip.json');
+  const co = AbiCoder.defaultAbiCoder();
+  const HOOD = { id: 4663, name: 'Robinhood Chain', symbol: 'ETH' };
+  const ID = `0x${'4d'.repeat(32)}`;
+  const pad = (a) => `0x${a.slice(2).padStart(64, '0')}`;
+  const WETH = V4[4663].coins[1];
+  const BORN = Date.now() - 3_600_000;
+  const pair = (o) => ({
+    chainId: 'robinhood',
+    labels: ['v4'],
+    pairAddress: ID,
+    pairCreatedAt: BORN,
+    baseToken: { address: T1 },
+    quoteToken: { address: Z },
+    liquidity: { usd: 6000 },
+    txns: { h24: { buys: 90, sells: 60 } },
+    ...o,
+  });
+  assert.deepEqual(
+    poolOf(
+      [
+        pair({ pairAddress: `0x${'aa'.repeat(32)}`, liquidity: { usd: 9 } }),
+        pair(),
+        pair({ labels: ['v3'], liquidity: { usd: 1e9 } }),
+        pair({ quoteToken: { address: T2 }, liquidity: { usd: 1e9 } }),
+        pair({ chainId: 'base', liquidity: { usd: 1e9 } }),
+      ],
+      4663
+    ),
+    { id: ID, born: BORN, buys: 90, sells: 60 }
+  );
+  assert.equal(poolOf([pair()], 1), null);
+  assert.equal(poolOf(null, 4663), null);
+  const run = async ({ stage = 2, coin = Z, at = 0, pairs = [pair()], pool, got = 100n, back = 98n } = {}) => {
+    const seen = [];
+    const call = async (c, m, [p]) => {
+      seen.push(m);
+      if (m === 'eth_blockNumber') return '0x8e27933';
+      if (m === 'eth_getLogs') {
+        assert.equal(Number(p.toBlock) - Number(p.fromBlock) < 10_000_000, true);
+        assert.deepEqual(p.topics[1], ID);
+        if (seen.filter((x) => x === 'eth_getLogs').length <= at) return [];
+        return [
+          {
+            topics: [p.topics[0], ID, pad(coin === Z ? Z : T1 < coin ? T1 : coin), pad(coin === Z ? T1 : T1 < coin ? coin : T1)],
+            data: co.encode(['uint24', 'int24', 'address', 'uint160', 'int24'], [0, 200, T2, 1, 1]),
+          },
+        ];
+      }
+      if (m === 'eth_call' && p.data.startsWith(code4)) {
+        assert.equal(p.from, V4[4663].manager);
+        assert.ok(BigInt(p.value) > 0n);
+        const [, key, by] = co.decode(
+          ['address', 'tuple(address,address,uint24,int24,address)', 'address'],
+          `0x${p.data.slice(code4.length)}`
+        );
+        assert.equal(by.toLowerCase(), coin);
+        assert.equal(Number(key[3]), 200);
+        return co.encode(['uint256', 'uint256', 'uint256', 'uint256', 'uint256'], [stage, got, 100n, back, 98n]);
+      }
+      throw new Error('nothing there');
+    };
+    const f = async (u) => (u.includes('dexscreener') ? reply({ pairs }) : reply({ code: 1, result: { [T1]: { is_open_source: '1' } } }));
+    const v = await makeTrap({ fetchImpl: f, call }).check({
+      chain: HOOD,
+      exchanges: { dexes: [] },
+      token: T1,
+      coinUsd: 3000,
+      ...(pool !== undefined ? { pool } : {}),
+    });
+    return { v, seen };
+  };
+  let r = await run();
+  assert.equal(r.v.level, 'ok');
+  assert.deepEqual(r.v.notes, [['sim-ok', 'Uniswap v4']]);
+  r = await run({ coin: WETH, at: 2 });
+  assert.deepEqual(r.v.notes, [['sim-ok', 'Uniswap v4']], 'found further back, against the wrapped coin');
+  assert.equal(r.seen.filter((x) => x === 'eth_getLogs').length, 3);
+  assert.deepEqual(
+    (await run({ got: 60n })).v.notes.map(([k]) => k),
+    ['sim-ok', 'buy-tax'],
+    'a token that keeps a part of each transfer'
+  );
+  r = await run({ stage: 1, pairs: [pair({ txns: { h24: { buys: 90, sells: 0 } } })] });
+  assert.equal(r.v.level, 'trap');
+  assert.deepEqual(r.v.notes, [['sim-stuck']]);
+  r = await run({ stage: 1 });
+  assert.equal(r.v.level, 'ok');
+  assert.deepEqual(r.v.notes, [['no-sim']], 'refused in the same block, but people do sell: we do not know');
+  assert.deepEqual((await run({ stage: 0 })).v.notes, [['no-sim']]);
+  assert.deepEqual((await run({ at: 9 })).v.notes, [['no-sim']], 'its opening is not found');
+  r = await run({ pool: null });
+  assert.deepEqual(r.v.notes, [['no-sim']]);
+  assert.deepEqual(r.seen, [], 'known to have no such pool: nobody is asked');
+});
 test('prices: the deepest pool speaks, tiny pools do not, GeckoTerminal completes', async () => {
   const seen = [];
   const f = async (u) => {

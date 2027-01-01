@@ -2,50 +2,9 @@
 // Where everything is, in one place: the top menu, the bar at the bottom of a phone, the tabs of each section, and the page
 // "What do you want to do?" (/app/menu) are all built from here, so that they always say the same words. The browser extension
 // uses the same places and the same names (extension/src/panel.html).
-const svg = (d) =>
-  `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
-const I = {
-  wallet:
-    '<path d="M4 7.5A2.5 2.5 0 0 1 6.5 5H17v3M4 7.5V17a2 2 0 0 0 2 2h13a1 1 0 0 0 1-1V9a1 1 0 0 0-1-1H6.5"/><path d="M16.5 13.5h.01"/>',
-  sendrecv: '<path d="M8 19V5M4 9l4-4 4 4M16 5v14M12 15l4 4 4-4"/>',
-  send: '<path d="M6 18L18 6M9 6h9v9"/>',
-  receive: '<path d="M18 6L6 18M15 18H6V9"/>',
-  at: '<circle cx="12" cy="12" r="3.7"/><path d="M15.7 8.3v5a2.4 2.4 0 0 0 4.8 0V12a8.5 8.5 0 1 0-3.5 6.9"/>',
-  swap: '<path d="M4 8h15M15 4l4 4-4 4M20 16H5M9 12l-4 4 4 4"/>',
-  buy: '<circle cx="12" cy="12" r="8.5"/><path d="M12 8v8M8 12h8"/>',
-  sell: '<circle cx="12" cy="12" r="8.5"/><path d="M8 12h8"/>',
-  bridge: '<path d="M3 17h18M5 17V9M19 17V9M5 9c2.5 5 11.5 5 14 0M9 17v-4.5M15 17v-4.5"/>',
-  gas: '<path d="M12 3.5c3.5 4 5.5 6.8 5.5 9.7a5.5 5.5 0 0 1-11 0C6.5 10.3 8.5 7.5 12 3.5z"/>',
-  link: '<path d="M9.5 14.5l5-5M11 6.5l1.6-1.6a4.6 4.6 0 0 1 6.5 6.5L17.5 13M13 17.5l-1.6 1.6a4.6 4.6 0 0 1-6.5-6.5L6.5 11"/>',
-  shield: '<path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/>',
-  more: '<path d="M4 4.5h6v6H4zM14 4.5h6v6h-6zM4 14.5h6v6H4zM14 14.5h6v6h-6z"/>',
-  discover: '<circle cx="12" cy="12" r="8.5"/><path d="M15.5 8.5l-2 5-5 2 2-5z"/>',
-  bell: '<path d="M6 9a6 6 0 0 1 12 0c0 6 2.5 7 2.5 7h-17S6 15 6 9"/><path d="M10 20a2.2 2.2 0 0 0 4 0"/>',
-  chart: '<path d="M4 19h16M5 15l4-5 4 3 6-8"/>',
-  layers: '<path d="M12 4l8 4-8 4-8-4zM4 12l8 4 8-4M4 16l8 4 8-4"/>',
-  key: '<circle cx="8" cy="15" r="4"/><path d="M11 12l8-8M16 7l2 2M14 9l2 2"/>',
-  vault: '<rect x="4" y="4" width="16" height="15" rx="2"/><circle cx="12" cy="11.5" r="3.5"/><path d="M12 8v1.5M7 19v2M17 19v2"/>',
-  device: '<rect x="7" y="3" width="10" height="18" rx="2"/><path d="M11 18h2"/>',
-  hand: '<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 7.5-2"/>',
-  alarm: '<path d="M12 4l9 15.5H3zM12 10v4M12 17h.01"/>',
-  chat: '<path d="M4 5h16v11H10l-5 4v-4H4z"/>',
-  help: '<circle cx="12" cy="12" r="8.5"/><path d="M9.7 9.5a2.4 2.4 0 1 1 3.3 2.2c-.7.3-1 .8-1 1.6M12 16.5h.01"/>',
-  gift: '<path d="M4 9h16v4H4zM5.5 13v7h13v-7M12 9v11M12 9c-5 0-5-5-2.5-5S12 9 12 9zM12 9c5 0 5-5 2.5-5S12 9 12 9z"/>',
-  puzzle:
-    '<path d="M9 5a2 2 0 1 1 4 0h4a1 1 0 0 1 1 1v4a2 2 0 1 1 0 4v4a1 1 0 0 1-1 1h-4a2 2 0 1 0-4 0H5a1 1 0 0 1-1-1v-4a2 2 0 1 0 0-4V6a1 1 0 0 1 1-1z"/>',
-  phone:
-    '<rect x="7" y="3" width="10" height="18" rx="2"/><path d="M10 8h.01M12 8h.01M14 8h.01M10 11h.01M12 11h.01M14 11h.01M10 14h.01M12 14h.01M14 14h.01M11 18h2"/>',
-  history: '<path d="M4.5 9A8 8 0 1 1 4 13M4 5v4h4"/><path d="M12 8v4.5l3 2"/>',
-  search: '<circle cx="10.5" cy="10.5" r="6"/><path d="M15 15l5 5"/>',
-  ask: '<path d="M12 3v9M8.5 8.5L12 12l3.5-3.5"/><path d="M4 14v4.5A1.5 1.5 0 0 0 5.5 20h13a1.5 1.5 0 0 0 1.5-1.5V14"/>',
-  out: '<path d="M10 4H5v16h5M14 8l4 4-4 4M18 12H9"/>',
-  pocket: '<path d="M4.5 5.5h15v6.5a7.5 7.5 0 0 1-15 0z"/><path d="M12 9v5M9.8 12l2.2 2.2 2.2-2.2"/>',
-  wallets:
-    '<path d="M7 7V5.5A1.5 1.5 0 0 1 8.5 4H19a1.5 1.5 0 0 1 1.5 1.5v8A1.5 1.5 0 0 1 19 15h-1"/><rect x="3.5" y="8.5" width="14" height="11" rx="2"/><path d="M14 14h.01"/>',
-};
-const icon = (k) => svg(I[k]);
+const { glyph: icon, mark } = require('./marks'); // the drawings: one family for the whole site
 
-/** The places of the wallet. on: { trade, vault, apps, post } = what this server offers. */
+/** The places of the wallet. on: { trade, vault, apps, post } = what this server offers. wide: not in the bar of a phone, where there is no room; it is on the More page there */
 function places(on) {
   return [
     { href: '/app', name: 'Wallet', icon: 'wallet', pages: ['/app'] },
@@ -53,31 +12,46 @@ function places(on) {
       href: '/app/send',
       name: 'Send / Receive',
       icon: 'sendrecv',
-      pages: ['/app/send', '/app/receive', '/app/request', '/app/pockets', '/app/x'],
+      pages: ['/app/send', '/app/receive', '/app/request', '/app/pockets', '/app/pacts', '/app/x'],
     },
     ...(on.trade ? [{ href: '/app/buy', name: 'Buy / Swap', icon: 'swap', pages: ['/app/buy', '/app/trade', '/app/gas'] }] : []),
-    ...(on.apps ? [{ href: '/app/connect', name: 'Connect apps', icon: 'link', pages: ['/app/connect'] }] : []),
+    ...(on.market ? [{ href: '/app/market', name: 'Trade', icon: 'trade', pages: ['/app/market', '/app/perps', '/app/perps/bots'] }] : []),
+    ...(on.apps ? [{ href: '/app/connect', name: 'Connect apps', icon: 'apps', pages: ['/app/connect'], wide: on.market }] : []),
     {
       href: '/app/protect',
       name: 'Protect',
       icon: 'shield',
-      pages: ['/app/protect', '/app/vault', '/app/export', '/app/settings', '/app/permissions', '/app/emergency'],
+      pages: ['/app/protect', '/app/vault', '/app/export', '/app/settings', '/app/permissions', '/app/quantum', '/app/emergency'],
       wide: true,
     },
     {
       href: '/app/menu',
       name: 'More',
-      icon: 'more',
+      icon: 'menu',
       pages: [
         '/app/menu',
         '/app/history',
         '/app/find',
+        '/app/cleanup',
+        '/app/locks',
+        '/app/agents',
+        '/app/bots',
+        '/app/launch',
+        '/app/sale',
+        '/app/bet',
+        '/app/opportunities',
         '/app/discover',
         '/app/alerts',
+        '/app/news',
         '/app/pnl',
+        '/app/tracker',
         '/app/networks',
         '/app/wallets',
+        '/app/people',
+        '/app/rewards',
         '/app/chat',
+        '/app/world',
+        '/app/claim',
       ],
     },
   ];
@@ -95,9 +69,27 @@ function needs(on) {
         '/app/pockets',
         'pocket',
         'Shared pockets',
-        'Test version: put money aside for the wallets you choose, or take what is for you',
+        on.claim
+          ? 'Test version: coins or tokens put aside for the wallets you choose, or for the first who come'
+          : 'Test version: put money aside for the wallets you choose, or take what is for you',
       ],
-      on.post && ['/app/x', 'at', 'Send by tweet', 'Write a tweet with an amount and a name, your wallet does the rest'],
+      on.pact && [
+        '/app/pacts',
+        'pact',
+        'Pacts',
+        'Test version: money that a contract lets go under your conditions. Inheritance, escrow, anti-rug bond and more',
+      ],
+      on.agent && ['/app/agents', 'agent', 'Agents', 'Test version: Claude, ChatGPT, Grok or ours pay for you, from a pocket with limits'],
+      on.launch && ['/app/launch', 'launch', 'Fort Launch', 'Launch a token in one signature. Nobody can take its liquidity out'],
+      on.sale && ['/app/sale', 'sale', 'Fort Sale', 'Sell a token from an address: whoever sends coins to it receives tokens back'],
+      on.bet && ['/app/bet', 'bet', 'Fort Bet', 'Bet free points on what the blockchain will say, and climb in the ranking'],
+      on.lock && [
+        '/app/locks',
+        'lock',
+        'Token locker',
+        'Lock tokens until a date, or let them go little by little, with a page that proves it',
+      ],
+      on.post && ['/app/x', 'post', 'Send by tweet', 'Write a tweet with an amount and a name, your wallet does the rest'],
       on.post && ['/app/x#claims', 'gift', 'Claim money sent on X', 'Someone paid you with a tweet? It waits here for you'],
       on.trade && ['/app/trade', 'bridge', 'Move money to another network', 'A bridge: for example from Ethereum to Base, or to Solana'],
       on.trade && ['/app/gas', 'gas', 'Get gas', 'The coin that pays the network fees, when a token is stuck'],
@@ -107,56 +99,135 @@ function needs(on) {
       'Buy and sell',
       on.trade
         ? [
+            on.market && ['/app/market', 'trade', 'Fort Trade', 'Live charts, the pictures of the tokens, and who buys them'],
+            on.perps && [
+              '/app/perps',
+              'perps',
+              'Fort Perps',
+              'Trade the rise or the fall of a crypto on Hyperliquid, with a stop on each order',
+            ],
+            on.perps && ['/app/perps/bots', 'bot', 'Automatic bots', 'Our model or your own rules trade for you. Paper money first'],
+            on.tbot && [
+              '/app/bots',
+              'tbot',
+              'Token bots',
+              'Test version: they watch the tokens of four networks, and buy and sell by your rules, with pretend money',
+            ],
+            on.opps && [
+              '/app/opportunities',
+              'opps',
+              'Opportunities',
+              'Price gaps and dollar rates, with what is left once everything is paid',
+            ],
             ['/app/buy', 'buy', 'Buy a token', 'Paste its address, or choose a stock token'],
             ['/app/buy?side=sell', 'sell', 'Sell a token', 'Turn a token you hold back into the coin of the network'],
             ['/app/trade', 'swap', 'Swap', 'Exchange one token for another'],
             ['/app/discover', 'discover', 'Discover', 'What people trade right now, after our safety check'],
+            ['/check', 'check', 'Is this token a trap?', 'Paste its address: we buy it and sell it again in a simulation', 'site-only'],
           ]
         : []
     ),
     g('apps', 'Use other sites', [
-      on.apps && ['/app/connect', 'link', 'Connect to external apps', 'Uniswap and other sites, with a QR code or a link'],
+      on.apps && ['/app/connect', 'apps', 'Connect to external apps', 'Uniswap and other sites, with a QR code or a link'],
       ['/#extension', 'puzzle', 'Browser extension', 'Your wallet beside every site, on a computer', 'site-only'],
     ]),
     g('follow', 'Follow your money', [
+      on.world && ['/app/world', 'world', 'Fort City', 'Your wallet as a town in 3D: walk in it, press a building, use it'],
+      [
+        '/app/claim',
+        'chest',
+        on.hunt ? 'Claim' : 'Your badge',
+        on.hunt ? 'The chest of the day, the chests found in Fort City, and your badge' : 'Your badge, and the points of what you do',
+      ],
       ['/app/history', 'history', 'History', 'What you received, sent and swapped, and a file for your taxes'],
-      ['/app/find', 'search', 'Where is my money?', 'Something has not arrived? Search every network, or a transaction number'],
-      on.trade && ['/app/alerts', 'bell', 'Alerts', 'A message when a price is reached or a bridge arrives'],
-      on.trade && ['/app/pnl', 'chart', 'Gains and losses', 'What your trades in Fort Wallet earned or lost'],
-      ['/app/networks', 'layers', 'Networks and tokens', 'Add a network or follow a token'],
+      ['/app/find', 'find', 'Where is my money?', 'Something has not arrived? Search every network, or a transaction number'],
+      ['/app/cleanup', 'clean', 'Clean up', 'Take back the SOL that sleeps in old token accounts, and sell small leftovers'],
+      on.trade && ['/app/alerts', 'alerts', 'Alerts', 'A message when a price is reached or a bridge arrives'],
+      on.news && ['/app/news', 'news', 'Crypto news', 'What the official channels say, live, crypto only'],
+      on.track && ['/app/tracker', 'track', 'Wallet tracker', 'What any wallet gained on the tokens it bought, and its best buys'],
+      on.trade && ['/app/pnl', 'gain', 'Gains and losses', 'What your trades in Fort Wallet earned or lost'],
+      ['/app/networks', 'nets', 'Networks and tokens', 'Add a network or follow a token'],
       ['/app/wallets', 'wallets', 'Your wallets', 'Import a wallet you already have, and switch between them'],
     ]),
     g('protect', 'Protect your wallet', [
       ['/app/export', 'key', 'Back up &amp; export', 'Your 12 words: the only way back in if you forget your password'],
       on.vault && ['/app/vault', 'vault', 'Vault', 'Delays, limits and guardians for large amounts'],
       ['/app/settings', 'device', 'Devices and password', 'See where you are logged in, change your password, delete your account'],
-      ['/app/settings#login-code', 'phone', 'Login code', 'If you want: 6 digits from your phone when a new device logs in'],
+      ['/app/settings#login-code', 'code', 'Login code', 'If you want: 6 digits from your phone when a new device logs in'],
       ['/app/permissions', 'hand', 'Token permissions', 'See and remove who can spend your tokens'],
-      ['/app/emergency', 'alarm', 'Emergency', 'You signed something strange? Stop everything with one button'],
+      ['/score', 'score', 'Wallet test', 'A mark out of 100 for any wallet: the doors left open, and how to close them', 'site-only'],
+      ['/app/quantum', 'quantum', 'Quantum check', 'Which of your keys are already visible, and a reserve address whose key is not'],
+      ['/app/emergency', 'stop', 'Emergency', 'You signed something strange? Stop everything with one button'],
     ]),
     g('help', 'Help and community', [
       ['/faq', 'help', 'Questions and answers', 'Short answers to the most common questions', 'site-only'],
+      on.earn && ['/app/rewards', 'earn', 'Share our fees', 'Your invite link, and your part of our swap fee each week'],
+      ['/app/people', 'people', 'People and top wallets', 'The five best wallets of the last days, the people you follow, and your photo'],
       ['/app/chat', 'chat', 'Chat', 'Talk with other Fort Wallet users'],
-      on.trade && ['/app#invite-card', 'gift', 'Invite friends', 'Five friends, and your swaps are free for good'],
+      on.trade && !on.earn && ['/app#invite-card', 'gift', 'Invite friends', 'Five friends, and your swaps are free for good'],
     ]),
   ].filter((x) => x.list.length);
 }
+/** What anybody can open without an account, by need: the menu of the public pages, and the foot of every page. Each line: address, mark, name, a few words */
+function site(on) {
+  const g = (id, title, list) => ({ id, title, list: list.filter(Boolean) });
+  return [
+    g('trade', 'Trade', [
+      on.market && ['/market', 'trade', 'Fort Trade', 'Charts with the faces of those who buy'],
+      on.perps && ['/perps', 'perps', 'Fort Perps', 'Trade the rise or the fall'],
+      on.opps && ['/opportunities', 'opps', 'Opportunities', 'What is left, once all is paid'],
+    ]),
+    g('create', 'Create', [
+      on.launch && ['/launch', 'launch', 'Fort Launch', 'A token nobody can drain'],
+      on.sale && ['/sale', 'sale', 'Fort Sale', 'Send ETH, tokens come back'],
+      on.lock && ['/lock', 'lock', 'Token locker', 'Lock tokens, and prove it'],
+    ]),
+    g('tools', 'Tools', [
+      ['/check', 'check', 'Token check', 'Is this token a trap?'],
+      ['/score', 'score', 'Wallet test', 'How easy is your wallet to hack?'],
+      ['/quantum', 'quantum', 'Quantum check', 'Is your public key already visible?'],
+      on.track && ['/pnl', 'track', 'Wallet tracker', 'The gains of any wallet'],
+      on.clean && ['/cleanup', 'clean', 'Sleeping SOL', 'SOL that sleeps in old accounts'],
+      on.agent && ['/agents', 'agent', 'Agents', 'Your AI pays, from a pocket of its own'],
+      on.tbot && ['/bots', 'tbot', 'Token bots', 'They buy and sell tokens by your rules. Pretend money first'],
+    ]),
+    g('explore', 'Explore', [
+      on.world && ['/world', 'world', 'Fort City', 'Your wallet as a town, in 3D'],
+      on.bet && ['/bet', 'bet', 'Fort Bet', 'What will the blockchain say?'],
+      on.news && ['/news', 'news', 'Crypto news', 'What the official channels say, live, crypto only'],
+    ]),
+    g('learn', 'Learn', [
+      ['/security', 'shield', 'Security', 'How the keys are kept, what was audited'],
+      ['/fees', 'earn', 'Fees', 'Every price'],
+      ['/faq', 'help', 'FAQ', 'Short answers to the most common questions'],
+      ['/#extension', 'puzzle', 'Browser extension', 'Your wallet beside every site, on a computer'],
+    ]),
+  ].filter((x) => x.list.length);
+}
+/** The menu of the public pages: groups that open under their name; on a phone, everything at once in one sheet */
+const siteNav = (on, current) =>
+  site(on)
+    .map((x) => {
+      const here = x.list.some(([h]) => h === current);
+      return `<div class="nv${here ? ' is-here' : ''}"><button class="nv-b" type="button" aria-expanded="false" aria-controls="nv-${x.id}">${x.title}<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></button><p class="nv-t">${x.title}</p><div class="nv-p" id="nv-${x.id}">${x.list.map(([h, m, n, w]) => `<a href="${h}"${h === current ? ' aria-current="page"' : ''}>${mark(m)}<span><strong>${n}</strong><small>${w}</small></span></a>`).join('')}</div></div>`;
+    })
+    .join('');
 const cards = (list) =>
-  `<ul class="need-list">${list.map(([href, ic, name, what, only]) => `<li${only ? ` class="${only}"` : ''}><a href="${href}"><span class="need-ic">${icon(ic)}</span><span><strong>${name}</strong><small>${what}</small></span></a></li>`).join('')}</ul>`;
+  `<ul class="need-list">${list.map(([href, ic, name, what, only]) => `<li${only ? ` class="${only}"` : ''}><a href="${href}">${mark(ic)}<span><strong>${name}</strong><small>${what}</small></span></a></li>`).join('')}</ul>`;
 
 const topNav = (on, current) =>
   places(on)
     .map((p) => `<a href="${p.href}"${p.pages.includes(current) ? ' aria-current="page"' : ''}>${p.name}</a>`)
     .join('');
-/** Phone: always under the thumb. "Protect" is on the More page there, and highlights More. */
+/** Phone: always under the thumb. What is "wide" is on the More page there, and highlights More. */
 const tabBar = (on, current) => {
   const l = places(on);
-  const hid = l.find((p) => p.wide);
+  const hid = l.filter((p) => p.wide).flatMap((p) => p.pages);
   return `<nav class="tabbar" aria-label="Wallet sections">${l
     .filter((p) => !p.wide)
     .map(
       (p) =>
-        `<a href="${p.href}"${p.pages.includes(current) || (p.name === 'More' && hid.pages.includes(current)) ? ' aria-current="page"' : ''}>${icon(p.icon)}<span>${p.name}</span></a>`
+        `<a href="${p.href}"${p.pages.includes(current) || (p.name === 'More' && hid.includes(current)) ? ' aria-current="page"' : ''}>${icon(p.icon)}<span>${p.name}</span></a>`
     )
     .join('')}</nav>`;
 };
@@ -172,6 +243,7 @@ const moveTabs = (on, current) =>
       ['/app/receive', 'Receive'],
       ['/app/request', 'Ask'],
       ...(on.pocket ? [['/app/pockets', 'Pockets']] : []),
+      ...(on.pact ? [['/app/pacts', 'Pacts']] : []),
       ...(on.post ? [['/app/x', 'By tweet']] : []),
     ],
     current
@@ -194,9 +266,10 @@ const protectTabs = (on, current) =>
       ...(on.vault ? [['/app/vault', 'Vault']] : []),
       ['/app/settings', 'Devices and password'],
       ['/app/permissions', 'Token permissions'],
+      ['/app/quantum', 'Quantum check'],
       ['/app/emergency', 'Emergency'],
     ],
     current
   );
 
-module.exports = { icon, places, needs, cards, topNav, tabBar, moveTabs, tradeTabs, protectTabs };
+module.exports = { icon, mark, places, needs, site, siteNav, cards, topNav, tabBar, tabs, moveTabs, tradeTabs, protectTabs };

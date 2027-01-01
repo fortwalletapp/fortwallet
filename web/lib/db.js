@@ -299,6 +299,9 @@ function open(file) {
       .map((c) => c.name)
   );
   if (!tcols.has('usd')) db.exec('ALTER TABLE transactions ADD COLUMN usd REAL');
+  // our own fee in that swap, in dollars, and whether the blockchain confirmed it (1, 0, or not known yet): lib/rewards.js
+  if (!tcols.has('fee_usd')) db.exec('ALTER TABLE transactions ADD COLUMN fee_usd REAL');
+  if (!tcols.has('ok')) db.exec('ALTER TABLE transactions ADD COLUMN ok INTEGER');
   // dollars of a payment that a post ordered by itself, for the limit of a day
   if (
     !db
@@ -315,6 +318,20 @@ function open(file) {
       .some((c) => c.name === 'born')
   )
     db.exec('ALTER TABLE pockets ADD COLUMN born INTEGER');
+  {
+    const have = new Set(
+      db
+        .prepare('PRAGMA table_info(pockets)')
+        .all()
+        .map((c) => c.name)
+    );
+    for (const [name, type] of [
+      ['symbol', 'TEXT'],
+      ['decimals', 'INTEGER'],
+      ['tp', 'INTEGER'],
+    ])
+      if (!have.has(name)) db.exec(`ALTER TABLE pockets ADD COLUMN ${name} ${type}`);
+  } // any token can go in a pocket (30 Dec 2026): its symbol, its decimals, 22 for the newer token program of Solana
   db.exec('CREATE INDEX IF NOT EXISTS users_sol ON users(sol_address)');
   // several wallets in one account (lib/wallets.js): a wallet that someone imports is a row of its own, tied to its account. It has no login and no password.
   // keystore then holds its key, locked in the browser with a key made from the account's 12 words. wallet_ref: how pages name it. wallet_no: 1, 2, 3 in its default name
@@ -324,6 +341,7 @@ function open(file) {
     ['wallet_no', 'INTEGER'],
     ['wallet_kind', 'TEXT'],
     ['label', 'TEXT'],
+    ['reserve', 'INTEGER'],
   ])
     if (!ucols.has(name)) db.exec(`ALTER TABLE users ADD COLUMN ${name} ${type}`);
   db.exec('CREATE UNIQUE INDEX IF NOT EXISTS users_wallet ON users(parent_id, wallet_ref) WHERE parent_id IS NOT NULL');

@@ -55,6 +55,12 @@ function makeApi(cfg, fetchImpl = fetch) {
       const m = j.mempool_stats || {};
       return BigInt(c.funded_txo_sum || 0) - BigInt(c.spent_txo_sum || 0) + BigInt(m.funded_txo_sum || 0) - BigInt(m.spent_txo_sum || 0);
     },
+    // how many coins left this address (each of them showed its key) and how many arrived
+    async seen(address) {
+      const j = await req(`/address/${address}`);
+      const [c, m] = [j.chain_stats || {}, j.mempool_stats || {}];
+      return { spent: (c.spent_txo_count || 0) + (m.spent_txo_count || 0), got: (c.funded_txo_count || 0) + (m.funded_txo_count || 0) };
+    },
     async utxos(address) {
       const list = await req(`/address/${address}/utxo`);
       return (Array.isArray(list) ? list : [])
@@ -91,6 +97,24 @@ function makeApi(cfg, fetchImpl = fetch) {
     },
     async status(txid) {
       return req(`/tx/${txid}/status`);
+    },
+    /** the last block: { height } */
+    async tip() {
+      const h = Number(await req('/blocks/tip/height', { text: true }));
+      if (!(h > 0)) throw new Error('no height');
+      return { height: h };
+    },
+    /** the block of this height: its hour, and how hard it was to find. null: not found yet */
+    async block(height) {
+      let hash;
+      try {
+        hash = (await req(`/block-height/${height}`, { text: true })).trim();
+      } catch (e) {
+        if (e.status === 404) return null;
+        throw e;
+      }
+      const b = await req(`/block/${hash}`);
+      return { height: b.height, at: b.timestamp * 1000, difficulty: b.difficulty, hash };
     },
   };
 }

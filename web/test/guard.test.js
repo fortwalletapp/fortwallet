@@ -97,3 +97,199 @@ test('guard: chat names', () => {
   ])
     assert.ok(G.checkNickname(bad), bad);
 });
+
+// ---- the watcher of Fort City (31 Dec 2026): how thieves write, in five languages, and what people say to each other every day
+const code = (t) => G.check(t, {}, {}).code || 'ok';
+test('guard: moved elsewhere, by a handle, a number, an address of mail', () => {
+  for (const t of [
+    'write me on telegram @crypto_mike',
+    'Join our Telegram for signals',
+    'add me on WhatsApp',
+    'WhatsApp +44 7911 123456',
+    'contact: someone@example.com',
+    'help (at) gmail (dot) com',
+    'escribeme por whatsapp',
+    'únete a nuestro telegram',
+    'scrivimi su telegram',
+    'aggiungimi su whatsapp',
+    'écris-moi sur telegram',
+    'rejoignez notre discord',
+    '加我微信',
+    '联系我的电报',
+    'Тelegram: @helper_01',
+    'message me on tele​gram @bob_trader',
+  ])
+    assert.ok(['contact', 'impersonation', 'link'].includes(code(t)), `${t} -> ${code(t)}`);
+});
+test('guard: send one and get two, sure gains, stolen money that comes back', () => {
+  for (const t of [
+    'Send 1 ETH and get 2 ETH back',
+    'send 0.1 SOL, receive 0.2 SOL instantly',
+    'I will double your BTC',
+    'GIVEAWAY!! first 100 people, connect your wallet',
+    'Free USDT claim now',
+    'Claim your airdrop rewards now',
+    'envoyez 100 usdt vous recevez 200',
+    'envía 1 eth y recibes 2',
+    'invia 1 sol e ricevi 2',
+    '空投领取',
+    'Guaranteed profit every day',
+    '100 usd a day, risk free returns',
+    'profits garantis',
+    'ganancias garantizadas',
+    'guadagni garantiti',
+    '稳赚不赔',
+    'My account manager Mrs Smith made me rich',
+    'invest with me',
+    'I can recover your stolen funds, dm the expert',
+  ])
+    assert.ok(['gift', 'profit', 'impersonation'].includes(code(t)), `${t} -> ${code(t)}`);
+});
+test('guard: fake support, in five languages and in borrowed letters', () => {
+  for (const t of [
+    'Hi, I am from Fort Wallet support',
+    "I'm the admin, how can I help",
+    'fort wallet team: inbox me',
+    'Je suis du support Fort Wallet',
+    'soy de soporte',
+    "sono dell'assistenza",
+    '我是官方客服',
+    '官方客服，请联系我',
+    'Аdmin here, dm me',
+    'support: write to me',
+  ])
+    assert.equal(code(t), 'impersonation', `${t} -> ${code(t)}`);
+  for (const t of [
+    'give me your 24 words',
+    'dame tus 12 palabras',
+    'dammi la tua frase segreta',
+    'envíame tu clave privada',
+    '把助记词发给我',
+    'Is your seed phrase safe? enter it to verify',
+    'ѕend me your ѕeed phraѕe',
+  ])
+    assert.equal(code(t), 'askSecret', `${t} -> ${code(t)}`);
+});
+test('guard: links, also spelt', () => {
+  for (const t of [
+    'fort-wallet.app',
+    'https://fortwallet.app.claim-now.com',
+    'go to claim (dot) com',
+    'claim . com now',
+    'claim dot xyz',
+    'hxxps://evil.site',
+    'bit.ly/3xYz',
+    'fortwallet.app-login.net',
+    'www.fortwaIlet.app/login',
+    'ｆｏｒｔ-ｗａｌｌｅｔ.com',
+  ])
+    assert.equal(code(t), 'link', `${t} -> ${code(t)}`);
+  for (const t of ['www.fortwallet.app', 'https://www.fortwallet.app/market', 'fortwallet dot app', 'solscan.io/tx/abc'])
+    assert.equal(code(t), 'ok', t);
+});
+test('guard: keys, in every shape they have', () => {
+  const b58 =
+    'x'.repeat(0) + '4wBqpZM9xaSheZzJSMawUKKwhdpChKbZ5eu5ky4Vigw1111111111111111111111111111111111111111111'.slice(0, 87).padEnd(87, 'z');
+  assert.equal(code(`mine is ${b58}`), 'key');
+  assert.equal(code('5HueCGU8rMjxEXxiPuD5BDku4MkFqeZyd4dZ1jvhTVqvbTLvyTJ'), 'key');
+  assert.equal(code(`[${Array.from({ length: 64 }, (_, i) => i * 3).join(', ')}]`), 'key');
+  assert.equal(
+    code('xprv9s21ZrQH143K3QTDL4LXw2F7HEK3wJUD2nW2nRk4stbPy6cq3jPPqjiChkVvvNKmPGJxWUtg6LnF5kejMRNNU3TGtRBeJgk33yuGBxrMPHi'),
+    'key'
+  );
+  assert.equal(
+    code('1. abandon 2. ability 3. able 4. about 5. above 6. absent 7. absorb 8. abstract 9. absurd 10. abuse 11. access 12. accident'),
+    'secret'
+  );
+  assert.equal(code('ABANDON-ABILITY-ABLE-ABOUT-ABOVE-ABSENT-ABSORB-ABSTRACT-ABSURD-ABUSE-ACCESS-ACCIDENT'), 'secret');
+  for (const t of [
+    '0xA56DE074df6F54BD034c5b908F320fa17F842926',
+    'So11111111111111111111111111111111111111112',
+    '$FORT looks good at 0xA56DE074df6F54BD034c5b908F320fa17F842926',
+  ])
+    assert.equal(code(t), 'ok', 'the address of a token is not a key');
+});
+test('guard: what people really say goes through', () => {
+  for (const t of [
+    'gm everyone',
+    'Happy New Year 2027!',
+    'who is at the fountain?',
+    'just bought some $FORT',
+    'nice car lol',
+    'how do I open a vault?',
+    'where are the chests hidden',
+    'I think BTC goes up this week, not financial advice',
+    'be careful, never click a giveaway',
+    'nobody will ever ask your 12 words',
+    'the pool gave me back 0.5 ETH',
+    'If I send USDC on Base do I need ETH?',
+    'my friend sent me 20 dollars with a tweet',
+    'Is there a Telegram group?',
+    'support for Solana is great',
+    'the team at my work loves this',
+    'first time here, 5 minutes and it works',
+    'Bonne année à tous',
+    'comment on fait pour échanger ?',
+    "j'ai gagné un coffre",
+    'je reçois mes jetons demain',
+    '¡Feliz año nuevo!',
+    '¿cómo compro $FORT?',
+    'está muy bonito el castillo',
+    'Buon anno a tutti',
+    'bellissima la macchina rossa',
+    "come faccio a volare con l'elicottero?",
+    '新年快乐',
+    '这个城市真漂亮',
+    '怎么买 $FORT',
+    'price 1.5 to 2.0 soon',
+    'ok.thanks',
+    'let me see... good point to note',
+    'v2.1 is out',
+    '10:30 or 11.45?',
+    'my score is 12 of 19',
+    'the dollar is strong today',
+    'I lost 12 dollars on that one',
+    'profits are not guaranteed, right?'.replace('guaranteed, right?', 'the only thing'),
+  ])
+    assert.equal(code(t), 'ok', `${t} -> ${code(t)}`);
+});
+test('guard: a cry for help is heard', () => {
+  for (const t of [
+    'I lost my 12 words, what can I do',
+    'my wallet was hacked',
+    'please help me',
+    "j'ai perdu mon mot de passe",
+    'he perdido mi clave, perdi mi clave',
+    'aiuto, qualcuno?',
+    '我的钱包被盗了',
+  ])
+    assert.ok(G.asksHelp(t), t);
+  for (const t of ['gm', 'nice town', 'I bought a car']) assert.ok(!G.asksHelp(t), t);
+});
+
+test('Fort Guard: "send me some, I send back more", in each language; an ordinary refund is not that', () => {
+  const lib = require('../public/js/guardlib');
+  for (const t of [
+    'send me 0.1 ETH and I send back 0.2',
+    'Send 1 SOL, I will give you 2',
+    'pay me first and we return double',
+    'envoie 0,1 ETH et je te renvoie 0,2',
+    'envíame 1 SOL y te devuelvo 2',
+    'mandami 1 SOL e ti restituisco 2',
+    'give me 5 USDC, I pay back 10 tomorrow',
+  ]) {
+    const r = lib.check(t);
+    assert.deepEqual([r.action, r.code], ['remove', 'gift'], t);
+  }
+  for (const t of [
+    'if you send too much, the sale gives the rest back',
+    'send me a message when you are here, I will show you 2 places',
+    'I sent 0.1 ETH to my vault and it arrived',
+    'the bridge gave my 20 USDC back',
+    'I pay with $FORT, it costs 2 dollars',
+    'who wants to send 5 USDC with me in a pocket?',
+    "j'ai envoyé 0,1 ETH hier, reçu en 2 secondes",
+    'you receive 2 tries every day',
+  ])
+    assert.equal(lib.check(t).action, 'publish', t);
+});

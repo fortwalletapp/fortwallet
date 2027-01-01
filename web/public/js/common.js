@@ -50,6 +50,7 @@
     }
     return p;
   }
+  let leaving = false; // one logs out: a question that was still on its way comes back refused, and must not lead to the login page
   async function ask(method, path, body, wallet) {
     const res = await net(path, {
       method,
@@ -64,14 +65,21 @@
     } catch {
       /* empty */
     }
-    if (res.status === 401 && location.pathname.startsWith('/app')) {
+    if (res.status === 401 && !leaving && location.pathname.startsWith('/app')) {
       location.href = '/login';
     }
     if (!res.ok) {
       const e = new Error(data.error || `The server refused (error ${res.status}). Try again in a moment.`);
       e.status = res.status;
+      if (data.field) e.field = data.field;
+      if (data.door) {
+        e.door = data.door;
+        document.dispatchEvent(new CustomEvent('fw-door', { detail: data.door })); /* js/door.js says what opens it */
+      }
       throw e;
     }
+    const tried = res.headers.get('X-Fort-Tries');
+    if (tried) document.dispatchEvent(new CustomEvent('fw-try', { detail: tried })); /* js/door.js counts them on the page */
     return data;
   }
 
@@ -205,7 +213,8 @@
   const validLogin = (l) => validEmail(l) || validUsername(l);
   // Safety net: an error nobody caught must never look like "nothing happens". It shows in a bar at the bottom
   // with what went wrong and what to do. Pages with their own message bar (Vault) use it instead.
-  function toast(msg) {
+  function toast(msg, good) {
+    // good: something went well, so not in the colour of an error
     const own = document.querySelector('#v-error, #c-error');
     if (own) {
       own.textContent = msg;
@@ -218,9 +227,9 @@
       bar.className = 'v-status';
       bar.setAttribute('role', 'alert');
       bar.append(document.createElement('p'));
-      bar.firstChild.className = 'form-error';
       document.body.append(bar);
     }
+    bar.firstChild.className = good ? 'form-ok' : 'form-error';
     bar.firstChild.textContent = msg;
     clearTimeout(toast.t);
     toast.t = setTimeout(() => {
@@ -321,9 +330,126 @@
   }
 
   function setBusy(form, busy) {
+    const go = busy && form.querySelector('button[type=submit].btn, button.btn-safe');
+    if (go) go.setAttribute('aria-busy', 'true');
+    else form.querySelectorAll('[aria-busy]').forEach((el) => el.removeAttribute('aria-busy'));
     form.querySelectorAll('button, input, textarea').forEach((el) => {
       el.disabled = busy;
     });
+  }
+
+  // The fields of an amount (views/amount.js). A long number gets smaller instead of being cut, also when the page writes it itself; a press anywhere in the box writes in it.
+  const NATIVE = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
+  function amountLive(i) {
+    if (i.dataset.long !== undefined) return i;
+    const fit = () => {
+      const n = NATIVE.get.call(i).length;
+      i.dataset.long = n > 21 ? '3' : n > 14 ? '2' : n > 9 ? '1' : '0';
+      if (i.onamount) i.onamount();
+    };
+    fit();
+    Object.defineProperty(i, 'value', {
+      configurable: true,
+      get() {
+        return NATIVE.get.call(i);
+      },
+      set(v) {
+        NATIVE.set.call(i, v);
+        fit();
+      },
+    });
+    i.addEventListener('input', fit);
+    return i;
+  }
+  document.querySelectorAll('.amt .amt-in').forEach(amountLive);
+  document.addEventListener('click', (e) => {
+    const b = e.target.closest && e.target.closest('.amt');
+    if (!b || e.target.closest('button, select, input, a, label, summary')) return;
+    const i = b.querySelector('.amt-in');
+    if (i && !i.disabled) i.focus();
+  });
+  /** What a page knows of an amount. part(n): the text for n % of what one has (or null). worth(text): its value, in words, or ''. Returns a function that draws the value again (a price has arrived) */
+  function amounts(id, { part, worth } = {}) {
+    const i = amountLive(typeof id === 'string' ? $(id) : id);
+    const box = i.closest('.amt');
+    const line = box.querySelector('.amt-worth');
+    const draw = () => {
+      if (line && worth) {
+        const t = i.value.trim() ? worth(i.value.trim()) : '';
+        if (line.textContent !== t) line.textContent = t || '';
+      }
+    };
+    i.onamount = draw;
+    draw();
+    if (part)
+      box.addEventListener('click', async (e) => {
+        const b = e.target.closest('[data-pct]');
+        if (!b) return;
+        const t = await part(Number(b.dataset.pct));
+        if (t === null || t === undefined) return;
+        i.value = t;
+        i.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+    return draw;
+  }
+  /** The coin beside a number: its logo and its symbol. Without an address, the symbol alone */
+  function amountUnit(e, symbol, chainId, address) {
+    if (!e) return;
+    const k = `${symbol}|${chainId}|${address}`;
+    if (e.dataset.k === k) return;
+    e.dataset.k = k;
+    const s = document.createElement('span');
+    s.textContent = symbol || '';
+    e.replaceChildren(...(symbol ? [...(chainId && address ? [img(tokenUrl(chainId, address, symbol), 26, '')] : []), s] : []));
+  }
+  /** The same field for an input that a page builds itself. unit: a text or an element; chips: [[value, text]] */
+  function amountBox(i, { label = '', sign = '', unit = null, chips = [], small = false } = {}) {
+    const mk = (tag, cls, text) => {
+      const e = document.createElement(tag);
+      if (cls) e.className = cls;
+      if (text !== undefined) e.textContent = text;
+      return e;
+    };
+    const box = mk('label', `amt${small ? ' amt-s' : ''}`);
+    i.type = 'text';
+    i.inputMode = i.inputMode || 'decimal';
+    i.autocomplete = 'off';
+    i.classList.add('amt-in');
+    if (!i.placeholder) i.placeholder = '0';
+    const top = mk('span', 'amt-top');
+    const name = mk('span', 'amt-label', label);
+    top.append(name);
+    const main = mk('span', 'amt-main');
+    if (sign) {
+      const s = mk('span', 'amt-sign', sign);
+      s.setAttribute('aria-hidden', 'true');
+      s.translate = false;
+      main.append(s);
+    }
+    main.append(i);
+    if (unit) {
+      const u = mk('span', 'amt-unit');
+      u.translate = false;
+      u.append(unit);
+      main.append(u);
+    }
+    box.append(top, main);
+    const row = mk('span', 'amt-chips');
+    for (const [v, t] of chips) {
+      const b = mk('button', '', t);
+      b.type = 'button';
+      b.dataset.v = v;
+      b.addEventListener('click', (e) => {
+        e.preventDefault();
+        i.value = v;
+        i.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      row.append(b);
+    }
+    if (chips.length) box.append(row);
+    amountLive(i);
+    box.name_ = name;
+    return box;
   }
 
   // on a phone the tabs of a section can be wider than the screen: show the current one
@@ -351,6 +477,61 @@
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') closeMenu();
   });
+  // the groups of the public menu (views/nav.js siteNav): under the pointer, by a press or with the keyboard; one at a time. On a phone the sheet shows them all
+  {
+    const L = [...document.querySelectorAll('.nv')];
+    const fine = matchMedia('(hover:hover) and (min-width:981px)');
+    let t = null;
+    const set = (x) => {
+      clearTimeout(t);
+      for (const n of L) {
+        const on = n === x;
+        n.classList.toggle('is-open', on);
+        n.firstElementChild.setAttribute('aria-expanded', String(on));
+      }
+    };
+    for (const n of L) {
+      const b = n.firstElementChild;
+      b.addEventListener('click', () =>
+        set(n.classList.contains('is-open') && !n.matches('.by-hover') ? null : (n.classList.remove('by-hover'), n))
+      );
+      n.addEventListener('pointerenter', (e) => {
+        if (e.pointerType !== 'mouse' || !fine.matches) return;
+        clearTimeout(t);
+        t = setTimeout(
+          () => {
+            if (n.classList.contains('is-open')) return;
+            n.classList.add('by-hover');
+            set(n);
+          },
+          L.some((x) => x.classList.contains('is-open')) ? 0 : 90
+        );
+      });
+      n.addEventListener('pointerleave', (e) => {
+        if (e.pointerType !== 'mouse' || !fine.matches) return;
+        clearTimeout(t);
+        t = setTimeout(() => {
+          if (!n.contains(document.activeElement) || n.matches('.by-hover')) set(null);
+        }, 180);
+      });
+      n.addEventListener('focusout', (e) => {
+        if (e.relatedTarget && !n.contains(e.relatedTarget)) set(null);
+      });
+    }
+    if (L.length) {
+      document.addEventListener('click', (e) => {
+        if (!(e.target.closest && e.target.closest('.nv'))) set(null);
+      });
+      document.addEventListener('keydown', (e) => {
+        if (e.key !== 'Escape') return;
+        const o = L.find((n) => n.classList.contains('is-open'));
+        if (o) {
+          set(null);
+          o.firstElementChild.focus();
+        }
+      });
+    }
+  }
   document.addEventListener('click', async (e) => {
     const t = e.target.closest('[data-action]');
     if (!t) return;
@@ -360,6 +541,7 @@
       t.setAttribute('aria-expanded', String(open));
     }
     if (t.dataset.action === 'logout') {
+      leaving = true;
       await unlock.forget();
       try {
         await api('POST', '/api/logout', {});
@@ -871,8 +1053,13 @@
       } catch {
         j = null;
       }
-      if (j && !j.error) return j.result;
-      const e = j && (typeof j.error === 'string' ? { message: j.error } : j.error);
+      if (j && !j.error) {
+        document.dispatchEvent(new CustomEvent('fw-sent', { detail: { chainId: id } }));
+        if (embedded()) window.parent.postMessage({ fw: 'tx', chainId: Number(id) || id }, location.origin);
+        return j.result;
+      }
+      /* Fort City shows it leaving. Only to a page of ours */ const e =
+        j && (typeof j.error === 'string' ? { message: j.error } : j.error);
       if (e && e.code !== -32010) {
         if (n && known && /already|known|processed/i.test(e.message || '')) return known;
         throw new Error(e.message || 'The network refused this transaction.');
@@ -908,6 +1095,55 @@
     return p;
   };
 
+  /** asks again and again, as long as somebody looks: nothing behind another tab, and four times less often once nobody has touched the page for three minutes. What was skipped comes at the first movement */
+  const QUIET = 180_000;
+  let touched = Date.now();
+  const owing = new Set();
+  const pay = () => {
+    if (!document.hidden)
+      for (const f of [...owing]) {
+        owing.delete(f);
+        f();
+      }
+  };
+  for (const k of ['pointermove', 'pointerdown', 'keydown', 'wheel', 'touchstart'])
+    addEventListener(
+      k,
+      () => {
+        const long = Date.now() - touched > QUIET;
+        touched = Date.now();
+        if (long) pay();
+      },
+      { passive: true, capture: true }
+    );
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) {
+      touched = Date.now();
+      pay();
+    }
+  });
+  const every = (f, ms) => {
+    let n = 0;
+    return setInterval(() => {
+      n += 1;
+      if (document.hidden || (Date.now() - touched > QUIET && n % 4)) {
+        owing.add(f);
+        return;
+      }
+      owing.delete(f);
+      f();
+    }, ms);
+  };
+
+  // what moves without end rests as long as nobody sees it (.is-away in site.css)
+  const MOVES = '.nw-strip,.nw-live,.tb-sight,.px-tape,.px-live,.ln-dot,.fo-dot,.gf-day';
+  if (window.IntersectionObserver && document.querySelector(MOVES)) {
+    const seen = new IntersectionObserver((l) => {
+      for (const x of l) x.target.classList.toggle('is-away', !x.isIntersecting);
+    });
+    for (const x of document.querySelectorAll(MOVES)) seen.observe(x);
+  }
+
   // the language menu: the choice stays on this device and wins over the country (inside the extension, the server writes it down)
   document.addEventListener('change', (e) => {
     const s = e.target.closest && e.target.closest('[data-lang]');
@@ -935,7 +1171,77 @@
       })
       .catch(() => {});
 
+  // The other ways to pay something (js/counter.js, loaded when it is needed): our own token for half of the price, or dollars and coins of any network. Drawn after `at`. ticket: it is paid already, or 'free': one of the free tries of the account (lib/doors.js)
+  function payElse(at, { what, title, ticket, fort = '', done }) {
+    const old = at.nextElementSibling;
+    if (old && old.classList.contains('ct-open')) old.remove();
+    if (!what) return;
+    const b = document.createElement(ticket ? 'div' : 'button');
+    b.className = ticket ? 'ct-open ct-paid' : 'ct-open';
+    const i = document.createElement('img');
+    i.src = '/img/logo.svg';
+    i.alt = '';
+    i.width = i.height = 24;
+    const t = document.createElement('span');
+    const s = document.createElement('strong');
+    const m = document.createElement('small');
+    const put = (to, text, name) => {
+      const e = document.createElement('span');
+      e.textContent = text;
+      if (name) e.translate = false;
+      to.append(e);
+    };
+    if (ticket === 'free') {
+      put(s, 'Free');
+      put(m, 'This is one of your free tries: you only pay the network.');
+    } else if (ticket) {
+      put(s, 'Already paid');
+      put(m, 'This one is paid: you only have to sign it.');
+    } else {
+      if (fort) {
+        put(s, fort, true);
+        s.append(' ');
+        put(s, 'for half the price');
+      } else put(s, 'Pay another way');
+      put(m, 'Or dollars and coins, on the network you like.');
+    }
+    t.append(s, m);
+    b.append(i, t);
+    at.after(b);
+    if (ticket) return;
+    b.type = 'button';
+    b.addEventListener('click', async () => {
+      if (!window.FW.counter)
+        await new Promise((ok) => {
+          const x = document.createElement('script');
+          x.src = '/js/counter.js';
+          x.onload = x.onerror = ok;
+          document.head.append(x);
+        });
+      if (window.FW.counter) window.FW.counter({ what, title, done });
+    });
+  }
+  /** what a node says when it refuses, without the lines of zeros that some of them add */
+  const brief = (m) =>
+    String(m || '')
+      .replace(/(0x)?[0-9a-f]{65,}/gi, '')
+      .replace(/[\s:,;(]+$/, '')
+      .trim()
+      .slice(0, 160) || 'Network error';
+  /** the gas that a trade may use: what the route service says, or what the network asks when that is more. With too little, it fails on the blockchain and its fee is lost */
+  const gasFor = (said, asked) => {
+    const a = said ? (BigInt(said) * 12n) / 10n : 0n;
+    const b = (BigInt(asked || 0) * 13n) / 10n;
+    return a > b ? a : b || undefined;
+  };
   window.FW = {
+    every,
+    payElse,
+    gasFor,
+    brief,
+    amounts,
+    amountBox,
+    amountUnit,
     net,
     broadcast,
     UNSURE,

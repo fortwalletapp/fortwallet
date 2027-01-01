@@ -2,7 +2,7 @@
 // Vault screen. The vault is a smart contract whose rules live on the blockchain (limits, waiting time,
 // guardians, emergency key). Every action is signed HERE with the wallet, unlocked by the password only for
 // that action, then relayed by our server (which only accepts transactions signed by this account's key).
-// Testnet only until the contracts are audited: the server lists factories only on test networks.
+// The server says on which networks a vault can be opened: the test network, and the real ones that are open.
 (function () {
   const { $, api, fmtUnits, parseUnits, getChains, setBusy } = window.FW;
   const { ethers } = window;
@@ -691,6 +691,22 @@
     return el('li', 'small', `${held.length} withdrawals waiting, ${parts.join(' + ')} in total. The biggest is first.`);
   }
 
+  /** an address made to be taken for one that this person knows (alike.js) -> { name, known }, or null. Here a mistake would be trusted for good */
+  let book = null;
+  const COPY = 'This address looks like one you know, but it is another one. Copy it again from its owner.';
+  const twinOf = async (a) => {
+    book = book || (await api('GET', '/api/address-book').catch(() => null));
+    const b = book || { recipients: [], contacts: [], own: [] };
+    const t = window.FW.alike.find(a, [
+      ...b.contacts.map((x) => x.address),
+      ...(b.own || []).map((w) => w.address),
+      me.address,
+      ...b.recipients,
+      ...(info ? [...info.guardians, info.ek, ...(info.trusted || []).filter((x) => x.on).map((x) => x.address)] : []),
+    ]);
+    const c1 = t && b.contacts.find((x) => x.address.toLowerCase() === t.toLowerCase());
+    return t ? { name: c1 ? c1.label : null, known: ethers.getAddress(t.toLowerCase()) } : null;
+  };
   const trustKey = () => `fw-trusted-${c.id}-${vault.toLowerCase()}`;
   const trustList = () => {
     try {
@@ -1095,9 +1111,9 @@
         $('#v-dep-amount').focus();
         throw new Error('This amount is not valid: use a number like 0.5 or 100.');
       }
-      if (!c.testnet && !chains.vaultAudit && !$('#v-dep-risk').checked) {
+      if (!c.testnet && !$('#v-dep-risk').checked) {
         $('#v-dep-risk').focus();
-        throw new Error('Real money: tick the box to confirm you understand this vault is not audited yet.');
+        throw new Error('Real money: read the sentence under the amount, then tick the box.');
       }
       setBusy(e.target, true);
       await run(
@@ -1173,6 +1189,21 @@
         ? `This send is within your limits: it will leave at once and cannot be cancelled. ${rulesLine(a)}`
         : `This send will wait ${dur(info.delay)} (until about ${when(info.now + info.delay)}) and can be cancelled meanwhile, or a guardian can approve it. ${rulesLine(a)}`;
       if (!isTrusted && !$('#v-send-ok').checked) {
+        const t = await twinOf(to);
+        $('#v-send-twin').replaceChildren(
+          ...(t
+            ? [
+                el(
+                  'p',
+                  '',
+                  t.name
+                    ? `It starts and ends like the address of ${t.name}, but the middle is different. This is how address-poisoning scams work.`
+                    : 'It starts and ends like an address you used before, but the middle is different. This is how address-poisoning scams work.'
+                ),
+                window.FW.alike.view({ ...t, to }),
+              ]
+            : [])
+        );
         $('#v-send-plan').textContent = plan;
         $('#v-send-risk').hidden = false;
         $('#v-send-ok').scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -1222,6 +1253,7 @@
       if (ofMine(g)) throw new Error(SAME);
       if (info.guardians.some((x) => x.toLowerCase() === g.toLowerCase())) throw new Error('This address is already a guardian.');
       if (g.toLowerCase() === info.ek.toLowerCase()) throw new Error('This is your emergency key: a guardian must be another address.');
+      if (await twinOf(g)) throw new Error(COPY);
       setBusy(e.target, true);
       await run([vcall('proposeGuardianChange', [ZERO, g, info.threshold || 1])], $('#v-pass'));
       $('#v-addguard-addr').value = '';
@@ -1244,6 +1276,7 @@
         throw new Error('Address missing: paste the address you want to trust.');
       }
       const w = addr($('#v-trust-addr').value, 'Trusted address');
+      if (await twinOf(w)) throw new Error(COPY);
       setBusy(e.target, true);
       await run([vcall('proposeTrusted', [w])], $('#v-pass'));
       trustSave([...new Set([...trustList(), w])]);
@@ -1598,8 +1631,20 @@
   });
 
   async function walletLine() {
-    const parts = await Promise.all(assets().map(async (a) => fmt(await balanceOf(a, me.address).catch(() => 0n), a)));
-    $('#v-wallet-bal').textContent = `Your wallet on this network: ${parts.join(' · ')}`;
+    // a network that does not answer is not an empty wallet: one more try, then the page says so instead of showing 0
+    const read = (a) => balanceOf(a, me.address);
+    const parts = await Promise.all(
+      assets().map(async (a) => {
+        try {
+          return fmt(await read(a).catch(() => new Promise((r) => setTimeout(r, 1500)).then(() => read(a))), a);
+        } catch {
+          return null;
+        }
+      })
+    );
+    $('#v-wallet-bal').textContent = parts.includes(null)
+      ? 'The balance of your wallet could not be read right now.'
+      : `Your wallet on this network: ${parts.join(' · ')}`;
   }
 
   let emergencyMode = false;
@@ -1614,9 +1659,16 @@
     $('#vault-mainnet').hidden = !!c.testnet || audited;
     $('#vault-audited').hidden = !audited;
     $('#vault-beta').hidden = !c.testnet;
+    const ai = audited && /^Claude\b/.test(chains.vaultAudit);
+    $('#vault-ai').hidden = !ai;
     if (audited) $('#vault-auditor').textContent = chains.vaultAudit;
-    $('#v-dep-risk-box').hidden = !!c.testnet || audited;
+    $('#v-dep-risk-box').hidden = !!c.testnet;
     $('#v-dep-risk').checked = false;
+    $('#v-dep-risk-text').textContent = !audited
+      ? 'I understand this vault is not audited and I could lose this money.'
+      : ai
+        ? 'I understand that an AI audited this vault, not an independent company, and that I could lose this money.'
+        : 'I understand that an audit does not remove every risk, and that I could lose this money.';
     $('#v-faucet').hidden = !c.testnet;
     if (c.faucet) $('#v-faucet-link').href = c.faucet;
     $('#v-mint').hidden = !(c.tokens || []).some((t) => t.faucetMint);

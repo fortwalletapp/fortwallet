@@ -1091,6 +1091,14 @@ test('shared pockets, on a chain', async (t) => {
         ['USDC', 18],
       ]
     );
+    const T5 = ethers.Wallet.createRandom().address;
+    mine = { chainId: ID, address: T5.toLowerCase(), symbol: 'FORT', decimals: 18 };
+    assert.deepEqual(
+      (await as(owner, () => call('GET', '/api/pockets'))).body.networks.map((x) => x.ours || null),
+      [{ token: T5, symbol: 'FORT', decimals: 18 }, null],
+      'our own token is offered on its network, also to a wallet that has none of it'
+    );
+    mine = null;
     const price = async (tk = 'native') => (await as(owner, () => call('GET', `/api/pockets/terms?chain=56&token=${tk}`))).body;
     let c = await price();
     assert.deepEqual(
@@ -1152,6 +1160,68 @@ test('shared pockets, on a chain', async (t) => {
     db.prepare("DELETE FROM pockets WHERE name = 'Spam'").run();
     told.length = 0;
   });
+  await t.test(
+    'paid beforehand at the counter: a ticket instead of the price, once, and given back when the pocket never was',
+    async () => {
+      const stub = () => {
+        const s = {
+          left: 1,
+          used: [],
+          given: [],
+          free: false,
+          has: () => s.left,
+          gift: () => s.free,
+          use: (u, w, k) => {
+            if (s.used.includes(`${w} ${k}`)) return true;
+            if (!s.left) return false;
+            s.left -= 1;
+            s.used.push(`${w} ${k}`);
+            return true;
+          },
+          back: (u, w, k) => {
+            s.given.push(`${w} ${k}`);
+            s.left += 1;
+            return 1;
+          },
+        };
+        return s;
+      };
+      const T = stub();
+      const old = [cur, M];
+      [cur, M] = mount({ POCKETS_PRICE_USD: '' }, { counter: () => T });
+      const zoe = await person('zoe@example.com', { coin: '1' });
+      assert.equal((await sign(zoe)).status, 200);
+      const terms = (await as(zoe, () => call('GET', `/api/pockets/terms?chain=${ID}&token=native`))).body.price;
+      assert.equal(terms.counter, 'pocket');
+      assert.equal(terms.ticket, true);
+      T.free = true;
+      assert.equal(
+        (await as(zoe, () => call('GET', `/api/pockets/terms?chain=${ID}&token=native`))).body.price.ticket,
+        'free',
+        'the page says that it is a free try'
+      );
+      T.free = false;
+      const h = rnd();
+      assert.equal(
+        (await as(zoe, () => call('POST', '/api/pockets', { chainId: ID, hash: h, name: 'Zoe', pay: null }))).status,
+        409,
+        'the price is asked when no ticket is given'
+      );
+      let r = await as(zoe, () => call('POST', '/api/pockets', { chainId: ID, hash: h, name: 'Zoe', pay: { ticket: true } }));
+      assert.equal(r.status, 200, JSON.stringify(r.body));
+      assert.deepEqual(T.used, [`pocket ${ID}:${h}`]);
+      assert.equal(db.prepare('SELECT pay_raw FROM pockets WHERE id = ?').get(r.body.id).pay_raw, null);
+      assert.equal(
+        (await as(zoe, () => call('POST', '/api/pockets', { chainId: ID, hash: rnd(), name: 'Zoe', pay: { ticket: true } }))).status,
+        409,
+        'one ticket, one pocket'
+      );
+      db.prepare('UPDATE pockets SET at = at - 7200000 WHERE id = ?').run(r.body.id);
+      await as(zoe, () => call('GET', `/api/pockets/${r.body.id}`));
+      assert.deepEqual(T.given, [`pocket ${ID}:${h}`], 'it never reached the network: the ticket is good again');
+      [cur, M] = old;
+    }
+  );
   await t.test('an account that closes: its pockets still work for the others', async () => {
     const pk = await start(owner, { amount: eth('0.05'), list: [bob.w.address], most: [eth('0.03')] });
     told.length = 0;

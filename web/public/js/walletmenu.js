@@ -97,6 +97,10 @@
       $('#w-ident').src = u;
     });
     pill.hidden = false;
+    if (w.reserve) {
+      const p = el('p', 'w-keep', 'Your reserve address. Whatever you sign with it makes its key visible.');
+      $('#w-bar').append(p);
+    }
     $('#w-bar').dataset.ready = w.id;
     const more = (href, text) => {
       const a = el('a', 'w-more', text);

@@ -9,6 +9,7 @@
 const { Interface, AbiCoder, toUtf8String } = require('ethers');
 const SOL = require('../shared/solana');
 const { bare } = require('./lookalike');
+const alike = require('../public/js/alike');
 const { solTx, isShut } = require('./rpc');
 const { makeNames } = require('./wallets');
 const MIN = 60_000;
@@ -182,6 +183,9 @@ function makeMoves({
     ),
     /* the last one of each person, then the one before...: nobody can push out the tokens of the others */ followed: db.prepare(
       'SELECT token, symbol, decimals FROM watched_tokens WHERE user_id = ? AND chain_id = ? AND token = ? COLLATE NOCASE'
+    ),
+    paid: db.prepare(
+      'SELECT recipient a, MAX(id) n FROM transactions WHERE user_id = ? AND recipient IS NOT NULL GROUP BY recipient ORDER BY n DESC LIMIT 400'
     ),
     junk: db.prepare('DELETE FROM moves WHERE known = 0 AND at < ?'),
     junkOf: db.prepare(
@@ -380,6 +384,9 @@ function makeMoves({
   }
   const units = (raw, decimals) => Number(raw) / 10 ** decimals;
 
+  /** money that comes from an address made to be taken for one of this person, of their address book, or that they pay: whatever little it brings, it is there to be copied from the history */
+  const copies = (u, who) =>
+    !!alike.find(who, [u.address, u.sol_address, u.btc_address, ...names.all(u.id).keys(), ...q.paid.all(u.id).map((r) => r.a)]);
   /** writes down one movement. A tiny amount from a stranger is bait (an address that looks like one you use): kept apart with the unknown tokens */
   async function put(c, u, m) {
     const info = m.info;
@@ -387,7 +394,8 @@ function makeMoves({
     const price = own || info.known ? await worth(c, m.token, info, m.at) : null;
     const usd = price === null ? null : units(m.raw, info.decimals) * price; // nobody is asked the price of a token nobody listed
     const dust = m.dir === 'in' && (usd !== null ? usd < 0.01 : units(m.raw, info.decimals) < 1e-6) && !(m.who && names.of(u.id, m.who));
-    const known = own || (info.known && !dust);
+    const copy = !own && !dust && info.known && m.dir === 'in' && !!m.who && !(usd >= 20) && !names.of(u.id, m.who) && copies(u, m.who);
+    const known = own || (info.known && !dust && !copy);
     const fresh = !q.has.get(u.id, c.id, m.hash, m.pos);
     if (!known && fresh) {
       if (!room(u)) return;
@@ -1410,9 +1418,28 @@ function makeMoves({
       round().catch(() => {});
     }, 4000).unref();
   };
+  /** somebody just traded here: this network is read in a few seconds rather than in forty, so that the trade is on the charts at once (lib/market/crowd.js). Never more than once in three seconds for the same one */
+  const hurried = new Map();
+  function soon(id, u) {
+    if (!timer) return;
+    const sol = !!solana && id === solana.id;
+    const k = sol ? `sol|${u.id}` : String(id);
+    for (const s of [3500, 9000])
+      setTimeout(() => {
+        if (now() - (hurried.get(k) || 0) < 3000) return;
+        if (hurried.size > 5000) hurried.clear();
+        hurried.set(k, now());
+        if (sol) wallet(u, 'sol', true).catch(() => {});
+        else {
+          lastRun.delete(id);
+          round().catch(() => {});
+        }
+      }, s).unref();
+  }
   return {
     round,
     start,
+    soon,
     stop: () => clearInterval(timer),
     wallet,
     user: (id) => q.user.get(id),

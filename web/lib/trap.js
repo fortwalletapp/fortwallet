@@ -1,13 +1,15 @@
 'use strict';
 // "Can I sell it again?", asked before a purchase. Two independent answers:
 //   1. ours: a small purchase and the sale of all of it, run by the network's own node inside an eth_call (evm/src/RoundTrip.sol,
-//      never deployed, nothing spent), on the main exchanges of the network;
+//      never deployed, nothing spent), on the main exchanges of the network, and in its pool of Uniswap v4 (evm/src/RoundTrip4.sol);
 //   2. GoPlus Security's public database (taxes, honeypots, what the contract lets its owner do).
 // It says what is true NOW. A token can change its rules later when its owner still has the power to: the notes say so.
-const { AbiCoder } = require('ethers');
+// A token launched here (lib/launch.js) has the same code as all the others: no owner, no tax, nothing to change. What a database guesses of it is left out, and the
+// rule of its first minutes is said instead: before its opening nobody can buy it, which is not a trap.
+const { AbiCoder, id: hashOf } = require('ethers');
 const RPC = require('./rpc');
 const Dex = require('./dex');
-const CODE = require('./roundtrip.json').code;
+const { code: CODE, code4: CODE4 } = require('./roundtrip.json');
 const coder = AbiCoder.defaultAbiCoder();
 const KIND = { v2: 2, v3a: 3, v3b: 4 };
 
@@ -28,6 +30,37 @@ const UNI3 = {
   8453: '0x2626664c2603336E57B271c5C0b26F421741e481',
   56: '0x1b81D678ffb9C0263b24A97847620C99d213eB14',
 };
+/** Uniswap v4: all its pools live in one contract, the manager. DexScreener gives the number of a pool, and the manager wrote its rules (fee, program) in the event that opened it.
+ *  Only where the node lets us look for that event in one question of ten million blocks. ms: the time between two blocks, about. coins: what a pool can trade against */
+const V4 = {
+  4663: {
+    slug: 'robinhood',
+    manager: '0x8366a39cc670b4001a1121b8f6a443a643e40951',
+    ms: 118,
+    coins: ['0x0000000000000000000000000000000000000000', '0x0bd7d308f8e1639fab988df18a8011f41eacad73'],
+  },
+};
+const OPENED = hashOf('Initialize(bytes32,address,address,uint24,int24,address,uint160,int24)');
+const REACH = 10_000_000;
+/** the deepest v4 pool of a token among the pairs of DexScreener -> { id, born, buys, sells } or null */
+function poolOf(pairs, chainId) {
+  const n = V4[chainId];
+  if (!n) return null;
+  const l = (Array.isArray(pairs) ? pairs : []).filter(
+    (p) =>
+      p &&
+      p.chainId === n.slug &&
+      Array.isArray(p.labels) &&
+      p.labels.includes('v4') &&
+      /^0x[0-9a-f]{64}$/i.test(p.pairAddress) &&
+      n.coins.includes(String((p.quoteToken || {}).address).toLowerCase())
+  );
+  const liq = (p) => Number((p.liquidity || {}).usd) || 0;
+  const [p] = l.sort((a, b) => liq(b) - liq(a));
+  if (!p) return null;
+  const t = (p.txns || {}).h24 || {};
+  return { id: p.pairAddress.toLowerCase(), born: Number(p.pairCreatedAt) || null, buys: Number(t.buys) || 0, sells: Number(t.sells) || 0 };
+}
 const GOPLUS = new Set([
   1, 56, 42161, 137, 204, 324, 59144, 8453, 5000, 130, 534352, 10, 43114, 25, 100, 4663, 1030, 1672, 9745, 143, 1868, 146, 2741, 80094, 480,
   2818, 196, 169, 81457, 501,
@@ -35,7 +68,12 @@ const GOPLUS = new Set([
 const yes = (x) => String(x) === '1';
 const rate = (x) => (x === '' || x === null || x === undefined || !Number.isFinite(Number(x)) ? null : Number(x));
 
-function makeTrap({ call = RPC.call, fetchImpl = fetch, now = () => Date.now() } = {}) {
+function makeTrap({
+  call = RPC.call,
+  fetchImpl = fetch,
+  now = () => Date.now(),
+  own = () => null /* (network, token) -> { rule } of a token launched here */,
+} = {}) {
   const routers = new Map(); // chain id -> [exchange], looked up once
   async function exchanges(chain, given) {
     if (given && given.dexes) return given.dexes.filter((d) => !d.coinIsToken); // where the coin is itself a token, the test purchase cannot be paid
@@ -74,13 +112,77 @@ function makeTrap({ call = RPC.call, fetchImpl = fetch, now = () => Date.now() }
       on: d.name || null,
     };
   }
-  async function simulate(chain, given, token, coinUsd) {
+  const rules = new Map(); // number of a pool -> its rules: they never change
+  async function rulesOf(chain, pool) {
+    if (rules.has(pool.id)) return rules.get(pool.id);
+    const n = V4[chain.id];
+    const head = Number(await call(chain, 'eth_blockNumber', [], 8000));
+    const guess = head - Math.round((now() - (pool.born || now())) / n.ms);
+    const hex = (x) => `0x${x.toString(16)}`;
+    for (const o of [0, -1, -2, 1, -3]) {
+      // the guess first, then around it: blocks were slower at the beginning
+      const from = Math.max(0, guess + o * REACH - REACH / 2);
+      if (from > head || guess + o * REACH + REACH / 2 < 0) continue;
+      const [l] = await call(
+        chain,
+        'eth_getLogs',
+        [{ address: n.manager, topics: [OPENED, pool.id], fromBlock: hex(from), toBlock: hex(Math.min(head, from + REACH - 1)) }],
+        12000
+      );
+      if (!l) continue;
+      const at = (t) => `0x${String(t).slice(26)}`.toLowerCase();
+      const [fee, spacing, hooks] = coder.decode(['uint24', 'int24', 'address', 'uint160', 'int24'], l.data);
+      const v = {
+        key: [at(l.topics[2]), at(l.topics[3]), fee, spacing, hooks],
+        coin: [at(l.topics[2]), at(l.topics[3])].find((a) => n.coins.includes(a)) || null,
+      };
+      if (rules.size > 3000) rules.clear();
+      rules.set(pool.id, v);
+      return v;
+    }
+    return null;
+  }
+  // the same purchase and sale in a pool of Uniswap v4 (evm/src/RoundTrip4.sol), paid in the simulation by the manager itself
+  async function tryV4(chain, token, value, given) {
+    const n = V4[chain.id];
+    let pool = given;
+    if (pool === undefined) {
+      const r = await fetchImpl(`https://api.dexscreener.com/latest/dex/tokens/${token}`, {
+        signal: AbortSignal.timeout(8000),
+        headers: { Accept: 'application/json' },
+      });
+      pool = r.ok ? poolOf((await r.json()).pairs, chain.id) : null;
+    }
+    if (!pool) return null;
+    const v = await rulesOf(chain, pool);
+    if (!v || !v.coin || !v.key.slice(0, 2).includes(token.toLowerCase())) return null;
+    const data =
+      CODE4 + coder.encode(['address', 'tuple(address,address,uint24,int24,address)', 'address'], [n.manager, v.key, v.coin]).slice(2);
+    const [stage, got, wantGot, back, wantBack] = coder.decode(
+      ['uint256', 'uint256', 'uint256', 'uint256', 'uint256'],
+      await call(chain, 'eth_call', [{ from: n.manager, value: `0x${value.toString(16)}`, data }, 'latest'], 12000)
+    );
+    if (stage === 0n) return null;
+    if (stage === 1n && pool.sells >= 5 && pool.sells * 10 >= pool.buys) return null; // our sale, in the same block as our purchase, was refused, but people do sell: some pools make a buyer wait a moment. We do not know
+    const lost = (a, b) => (b > 0n ? Math.max(0, 1 - Number((a * 1_000_000n) / b) / 1e6) : null);
+    return {
+      sells: stage === 2n,
+      buyTax: lost(got, wantGot),
+      sellTax: stage === 2n ? lost(back, wantBack) : null,
+      kept: Number((back * 1_000_000n) / value) / 1e6,
+      on: 'Uniswap v4',
+    };
+  }
+  async function simulate(chain, given, token, coinUsd, pool) {
     const value = coinUsd > 0 ? BigInt(Math.max(1, Math.round(3e6 / coinUsd))) * 10n ** 12n : 10n ** 15n; // about $3
     const l = (await Promise.all((await exchanges(chain, given)).map((d) => tryOn(chain, d, token, value).catch(() => null)))).filter(
       Boolean
     );
     // one exchange where it can be sold is enough; else, a failed sale somewhere is the bad news
-    return l.filter((x) => x.sells).sort((a, b) => b.kept - a.kept)[0] || l[0] || null;
+    const best = l.filter((x) => x.sells).sort((a, b) => b.kept - a.kept)[0];
+    if (best) return best;
+    const four = V4[chain.id] ? await tryV4(chain, token, value, pool).catch(() => null) : null;
+    return four && four.sells ? four : l[0] || four;
   }
 
   const seen = new Map();
@@ -212,22 +314,29 @@ function makeTrap({ call = RPC.call, fetchImpl = fetch, now = () => Date.now() }
 
   const done = new Map();
   /** { level: ok | warn | danger | trap | unknown, notes } */
-  async function check({ chain, exchanges: given, token, coinUsd, trusted, key = '' }) {
+  async function check({ chain, exchanges: given, token, coinUsd, trusted, key = '', pool }) {
+    const sol = chain.id === 501;
+    const mine = sol ? null : own(chain.id, token);
+    const r = mine && mine.rule;
+    if (r && r.opens * 1000 > now()) return { level: 'warn', notes: [['not-open', r.opens]] };
+    const told = (v) =>
+      r && r.calm > r.opens && ['ok', 'warn'].includes(v.level)
+        ? { level: 'warn', notes: [['small-part', { most: r.most / 100, until: r.calm }], ...v.notes] }
+        : v;
     const k = `${key}${chain.id}:${token}`;
     const h = done.get(k);
-    if (h && now() - h.at < 120_000) return h.v;
-    const sol = chain.id === 501;
+    if (h && now() - h.at < 120_000) return told(h.v);
     const [g, sim] = await Promise.all([
-      goplus(chain.id, [token]).then((x) => x[token] || null),
-      sol ? null : simulate(chain, given, token, coinUsd).catch(() => null),
+      mine ? null : goplus(chain.id, [token]).then((x) => x[token] || null),
+      sol ? null : simulate(chain, given, token, coinUsd, pool).catch(() => null),
     ]);
     const v = judge(g, sim, { solana: sol, trusted });
     if (v.level !== 'unknown') {
       if (done.size > 3000) done.clear();
       done.set(k, { at: now(), v });
     }
-    return v;
+    return told(v);
   }
   return { check, judge, goplus, simulate, exchanges };
 }
-module.exports = { makeTrap, GOPLUS, UNI2, UNI3 };
+module.exports = { makeTrap, poolOf, GOPLUS, UNI2, UNI3, V4 };

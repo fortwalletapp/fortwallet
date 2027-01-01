@@ -1,0 +1,19 @@
+/* Opportunities (views/opps.js). Loaded only there. The tabs come from market.css, except the round ones, which are those of Fort Bet. */
+.op{padding-top:26px;padding-bottom:64px;--op:#F5C869;--n:#F5C869}
+.op-hero{display:flex;align-items:flex-end;justify-content:space-between;gap:26px 54px;margin-bottom:24px}.op-hero h1{font-size:clamp(30px,4.4vw,50px);margin:4px 0 12px;max-width:17ch}.op-hero .lede{max-width:54ch;margin:0}
+.op-budget{flex:0 0 auto;width:372px;max-width:100%}.op-budget .amt{margin:0;border-color:rgba(245,200,105,.34)}
+.op .bt-tabs{display:flex;gap:8px;overflow-x:auto;scrollbar-width:none;padding:2px 2px 12px}.op .bt-tabs::-webkit-scrollbar{display:none}.op .bt-tabs button{flex:0 0 auto;display:inline-flex;align-items:center;gap:7px;min-height:46px;padding:0 17px;border-radius:15px;border:1px solid var(--edge);background:rgba(255,255,255,.04);color:var(--muted);font:700 14.5px var(--head);cursor:pointer}.op .bt-tabs svg{width:20px;height:20px}.op .bt-tabs button:hover{color:var(--ink)}.op .bt-tabs [aria-selected=true],.op .bt-tabs [aria-selected=true]:hover{background:linear-gradient(180deg,#FFF1CE,#F5D78C);border-color:transparent;color:#2B2008}
+.op-say{max-width:78ch;margin:4px 0 14px}.op-days{margin-bottom:14px}
+.op-list{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,390px),1fr));gap:14px;align-items:start;min-height:160px;margin-bottom:22px}
+.op-card{margin:0;padding:17px 18px;display:flex;flex-direction:column;gap:13px}.op-card p{margin:0}
+.op-top{display:flex;justify-content:space-between;align-items:flex-start;gap:14px}.op-coin{display:flex;flex-wrap:wrap;align-items:center;gap:6px 9px;min-width:0}.op-coin strong{font:600 21px/1.2 var(--head)}
+.op-net{display:flex;flex-direction:column;align-items:flex-end;text-align:right;font-variant-numeric:tabular-nums}.op-net strong{font:600 25px/1.15 var(--head)}.op-net.op-no{max-width:190px}.op-net.op-no strong{font-size:16px;color:var(--muted)}
+.op-way{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);gap:10px;align-items:center;padding:13px 14px;border-radius:13px;background:rgba(255,255,255,.03)}.op-side{display:flex;flex-direction:column;gap:2px;min-width:0}.op-side:last-child{text-align:right}.op-venue{font-weight:600;color:var(--ink);text-underline-offset:3px;overflow-wrap:anywhere}.op-price{font-variant-numeric:tabular-nums;color:var(--muted);font-size:14px}
+.op-mid{display:flex;flex-direction:column;align-items:center;color:var(--muted);font-size:12px;max-width:90px;text-align:center}.op-arrow{font-size:20px;line-height:1;color:var(--op)}
+.op-steps{margin:0;padding-left:20px;display:grid;gap:7px;line-height:1.45}.op-steps a{color:var(--ink);text-underline-offset:3px}.op-steps li::marker{color:var(--op);font-weight:600}
+.op-warn{color:#FFC876}.op-rate strong{font:600 19px/1 var(--head)}
+.op-more summary{cursor:pointer;color:var(--muted);font-size:14px;min-height:28px}.op-more .summary{margin:8px 0 0}.op-more .summary>div{min-width:0}.op-more .summary dd{overflow-wrap:anywhere;min-width:0;font-variant-numeric:tabular-nums}
+.op-risk{margin:0 0 14px}
+@media (max-width:760px){.op-hero{flex-direction:column;align-items:stretch;gap:18px}.op-hero h1{max-width:none}.op-budget{width:auto}}
+
+.op-behind{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;margin:14px 0;padding:18px 20px;border:1px dashed color-mix(in srgb,var(--op) 45%,transparent);border-radius:20px;background:rgba(245,200,105,.05)}.op-behind p{margin:0}.op-behind strong{color:var(--op);font-size:20px}.op-behind[hidden]{display:none}

@@ -1,6 +1,7 @@
 'use strict';
 // JSON-RPC helpers used by the server (portfolio, receipts) and by the browser proxy (/api/rpc/:chainId).
 const { Transaction, Interface } = require('ethers');
+const { door, HOST } = require('./alchemy');
 
 // Only these methods may pass through the proxy: reads, fee data, simulation, and broadcasting a
 // transaction that the user's own wallet signed (checked below). Nothing that signs or administers.
@@ -21,6 +22,16 @@ const ALLOWED = new Set([
   'eth_getTransactionReceipt',
   'eth_getTransactionByHash',
 ]);
+
+/** The places where a contract that can be changed writes the address of its real code: EIP-1967, its beacon, EIP-1822, ZeppelinOS. Fort Check asks for them, and nothing else of a contract's memory */
+const CODE_SLOTS = new Set([
+  '0x360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc',
+  '0xa3f0ad74e5423aebfd80d3ef4346578335a9a72aeaee59ff6cb3582b35133d50',
+  '0xc5f16f0fcc639fa48a6947836d9850f504798523bf8c9a3a87d5876cf622bcf7',
+  '0x7050c9e0f4ca769c69bd3a8ef740bc37934f8e2c036e5a723fd8ee048ed3f8c3',
+]);
+const allowed = (b) =>
+  ALLOWED.has(b.method) || (b.method === 'eth_getStorageAt' && CODE_SLOTS.has(String((b.params || [])[1]).toLowerCase()));
 
 const SOL_ALLOWED = new Set([
   'getBalance',
@@ -57,10 +68,11 @@ async function bodyOf(res, most) {
 async function callUrl(url, method, params, timeoutMs, guarded) {
   // an address typed by a user is never fetched directly: lib/saferpc.js refuses private networks
   if (guarded) return require('./saferpc').call(url, method, params, timeoutMs);
+  const ask = HOST.test(url) ? door : fetch; /* Alchemy has one line for the whole site */
   const ctrl = new AbortController();
   const t = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
-    const res = await fetch(url, {
+    const res = await ask(url, {
       method: 'POST',
       signal: ctrl.signal,
       headers: { 'Content-Type': 'application/json' },
@@ -74,11 +86,13 @@ async function callUrl(url, method, params, timeoutMs, guarded) {
       if (x.rpc || x.name === 'AbortError') throw x;
       const e = new Error(`RPC HTTP ${res.status}`);
       e.transport = true;
+      e.status = res.status;
       throw e;
     }
     if (j.error) {
       const e = new Error(j.error.message || 'RPC error');
       e.rpc = j.error;
+      e.status = res.status;
       // the provider refused the request itself (rate limit, "archive requests need a token"...): try another provider
       e.transport = res.status >= 400 || /archive|token|rate|limit|unauthori|forbidden/i.test(j.error.message || '');
       throw e;
@@ -89,12 +103,25 @@ async function callUrl(url, method, params, timeoutMs, guarded) {
   }
 }
 
-// The list of someone's tokens on Solana: publicnode refuses this question, and only says so after three seconds ("Request blocked"). For an hour,
-// the other door is then asked at once. Only for this question: a refusal provoked by one person must never close a door for the others.
-const shut = new Map();
+// The list of someone's tokens on Solana: publicnode refuses this question, and only says so after three seconds ("Request blocked"). The other door is then asked at once. Every hour the first one is tried
+// again behind the scenes, while the other one answers: nobody waits those three seconds, not even the first member after a restart (this public node is known from the start).
+// Only for this question: a refusal provoked by one person must never close a door for the others.
 const KINDS = new Set(['getTokenAccountsByOwner']);
 const SHUT = /request blocked|indexed requests require/i;
-const isShut = (url, method) => (shut.get(`${url}|${method}`) || 0) > Date.now();
+const shut = new Map([['https://solana-rpc.publicnode.com|getTokenAccountsByOwner', 0]]);
+const HOUR = 3600_000;
+const isShut = (url, method) => shut.has(`${url}|${method}`);
+/** once an hour, whether a door that was shut has opened again */ function again(url, method, params) {
+  const k = `${url}|${method}`;
+  if (shut.get(k) > Date.now()) return;
+  shut.set(k, Date.now() + HOUR);
+  callUrl(url, method, params, 15_000).then(
+    () => {
+      shut.delete(k);
+    },
+    () => {}
+  );
+}
 
 // Free nodes forget: publicnode knows no receipt of Ethereum after a few days, nothing of Solana after about two (26 December 2026). They then answer "nothing",
 // exactly as for a transaction that is still waiting. The other node is asked before that is believed, at most every 30 seconds for the same transaction: whoever
@@ -122,13 +149,16 @@ async function second(chain, method, params, timeoutMs) {
 // (never for a normal RPC error such as a reverted call, which would only repeat itself).
 async function call(chain, method, params = [], timeoutMs = 8000) {
   const other = chain.fallbackRpc && chain.fallbackRpc !== chain.rpc;
-  if (other && isShut(chain.rpc, method)) return callUrl(chain.fallbackRpc, method, params, timeoutMs);
+  if (other && isShut(chain.rpc, method)) {
+    again(chain.rpc, method, params);
+    return callUrl(chain.fallbackRpc, method, params, timeoutMs);
+  }
   try {
     const r = await callUrl(chain.rpc, method, params, timeoutMs, chain.custom);
     return other && NOTHING[method] && NOTHING[method](r, params) ? ((await second(chain, method, params, timeoutMs)) ?? r) : r;
   } catch (e) {
     if (!chain.custom && e.rpc && KINDS.has(method) && SHUT.test(e.rpc.message || ''))
-      shut.set(`${chain.rpc}|${method}`, Date.now() + 3600_000);
+      shut.set(`${chain.rpc}|${method}`, Date.now() + HOUR);
     const retry = other && (e.transport || e.name === 'AbortError' || !e.rpc);
     if (!retry) throw e;
     return callUrl(chain.fallbackRpc, method, params, timeoutMs); // also for a signed transaction: the same one can only happen once
@@ -276,4 +306,4 @@ function decodeRaw(raw) {
   return out;
 }
 
-module.exports = { isShut, solTx, send, sendMany, ALLOWED, SOL_ALLOWED, call, balanceOfData, decodeRaw };
+module.exports = { isShut, solTx, send, sendMany, ALLOWED, allowed, SOL_ALLOWED, call, balanceOfData, decodeRaw };

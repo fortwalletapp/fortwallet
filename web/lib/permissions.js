@@ -2,7 +2,7 @@
 // Token permissions: who may move a user's tokens, and how much is still allowed right now.
 // Every transaction relayed by Fort Wallet (website and extension) is read when it goes out; an approval is remembered
 // (network, token, spender). The page then asks the blockchain what is STILL allowed. Public nodes no longer serve a
-// wallet's whole history, so permissions given with another wallet app are not listed, and the page says so.
+// wallet's whole history: those given with another wallet app come from a public list, on five networks (lib/score.js), and the page says so.
 const { Interface } = require('ethers');
 const I = new Interface([
   'function approve(address spender, uint256 amount)',
@@ -28,7 +28,10 @@ function readApproval(data) {
   }
 }
 
-function mountPermissions(app, { db, needUser, fail, limiter, RPC, chainFor, exchangeContracts, nameFor = () => null, tweets = () => [] }) {
+function mountPermissions(
+  app,
+  { db, needUser, fail, limiter, RPC, chainFor, exchangeContracts, nameFor = () => null, tweets = () => [], elsewhere = async () => [] }
+) {
   db.exec(`CREATE TABLE IF NOT EXISTS permissions (
     user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, chain_id INTEGER NOT NULL, token TEXT NOT NULL, spender TEXT NOT NULL,
     nft INTEGER NOT NULL DEFAULT 0, at INTEGER NOT NULL, PRIMARY KEY (user_id, chain_id, token, spender, nft))`);
@@ -43,6 +46,7 @@ function mountPermissions(app, { db, needUser, fail, limiter, RPC, chainFor, exc
     add: db.prepare(
       'INSERT INTO permissions (user_id, chain_id, token, spender, nft, at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO UPDATE SET at = excluded.at'
     ),
+    known: db.prepare('SELECT 1 FROM permissions WHERE user_id = ? AND chain_id = ? AND token = ? AND spender = ?'),
     list: db.prepare('SELECT * FROM permissions WHERE user_id = ? ORDER BY at DESC LIMIT 150'),
     old: db.prepare(
       "SELECT id, chain_id, hash, created_at FROM transactions WHERE user_id = ? AND kind = 'contract' AND perm_read = 0 ORDER BY id DESC LIMIT 40"
@@ -80,7 +84,12 @@ function mountPermissions(app, { db, needUser, fail, limiter, RPC, chainFor, exc
     if (!u.address) return res.json({ permissions: [], unread: [], tweets: [] });
     /* an imported Solana or Bitcoin key */ if (!limit.check(u.id)) return fail(res, 429, 'Too many requests. Wait a few minutes.');
     limit.hit(u.id);
-    await Promise.race([catchUp(u), new Promise((ok) => setTimeout(ok, 8000))]);
+    // the ones given with another wallet app: the public list that /score reads, where it exists. Only for an ordinary load, never in the way of it
+    const others = (async () => {
+      for (const p of await elsewhere(u.address))
+        if (!q.known.get(u.id, p.chainId, p.token, p.spender)) q.add.run(u.id, p.chainId, p.token, p.spender, 0, p.at || Date.now());
+    })().catch(() => {});
+    await Promise.race([Promise.all([catchUp(u), others]), new Promise((ok) => setTimeout(ok, 9000))]);
     const unread = new Set();
     const rows = await Promise.all(
       q.list.all(u.id).map(async (p) => {

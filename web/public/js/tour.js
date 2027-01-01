@@ -1,6 +1,6 @@
 'use strict';
-// Guide of the site, shown on the home page: one real picture of each place. A first visit shows everything. Later, a browser only shows
-// the steps marked new that it never saw. "Skip" closes it for good; "Take the tour" on the home page opens it again, complete.
+// Guide of the site, shown on the home page: one real picture of each place. It opens from its link. A browser that saw it before
+// is shown the steps marked new that it never saw. "Skip" closes it for good; "Take the tour" on the home page opens it again, complete.
 (function () {
   const KEY = 'fw-tour-seen'; // the steps this browser saw, by name ("1": the guide before 25 Dec 2026). Something new: add a step, marked new
   const on = new Set(
@@ -285,6 +285,6 @@
       open();
     }
   });
-  if (!seen || news.length) setTimeout(() => open(!!seen), 500);
+  if (seen && news.length) setTimeout(() => open(true), 500); // a new visitor reads the page first: the guide waits behind its link
   window.FWTour = { open, close };
 })();

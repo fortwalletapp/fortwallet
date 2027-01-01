@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Fort Wallet",
   "short_name": "Fort Wallet",
-  "version": "0.7.0",
+  "version": "0.7.1",
   "description": "Self-custody crypto wallet with Fort Check: every request from a website is explained and checked before you sign.",
   "homepage_url": "https://www.fortwallet.app",
   "minimum_chrome_version": "111",

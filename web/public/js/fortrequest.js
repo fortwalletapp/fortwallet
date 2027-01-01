@@ -22,6 +22,26 @@ window.FWRequest = (function () {
       if (j.error) throw new Error(j.error.message || 'Network error');
       return j.result;
     };
+  const SLOTS = [
+    '0x360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc',
+    '0xa3f0ad74e5423aebfd80d3ef4346578335a9a72aeaee59ff6cb3582b35133d50',
+    '0xc5f16f0fcc639fa48a6947836d9850f504798523bf8c9a3a87d5876cf622bcf7',
+    '0x7050c9e0f4ca769c69bd3a8ef740bc37934f8e2c036e5a723fd8ee048ed3f8c3',
+  ];
+  /** can whoever controls this contract replace its code? The places where such a contract writes the address of its real code (EIP-1967, its beacon, EIP-1822, ZeppelinOS), and the contracts in pieces that can still be cut (EIP-2535: who answers for diamondCut) */
+  async function canChange(rpc, a) {
+    const r = await Promise.all([
+      ...SLOTS.map((s) =>
+        rpc('eth_getStorageAt', [a, s, 'latest'])
+          .then((x) => BigInt(x) > 0n)
+          .catch(() => false)
+      ),
+      rpc('eth_call', [{ to: a, data: `0xcdffacc61f931c1c${'0'.repeat(56)}` }, 'latest'])
+        .then((x) => String(x).length === 66 && BigInt(x) > 0n && BigInt(x) < 2n ** 160n)
+        .catch(() => false),
+    ]);
+    return r.some(Boolean);
+  }
   /** -> { kind, title, facts: [[name, value, mono?]], text, checks, risk, blocked, button, run(wallet) -> result } */
   async function inspect({ method, params, chain, me, host, rpc = chain && rpcOf(chain.id) }) {
     const out = { kind: '', title: '', facts: [], text: null, checks: [], risk: false, blocked: false, button: 'Sign', run: null };
@@ -32,6 +52,31 @@ window.FWRequest = (function () {
       if (level === 'block') out.blocked = true;
     };
     const fact = (k, v, mono) => out.facts.push([k, String(v), !!mono]);
+    /** who receives a permission: a person's address, a contract whose code can be replaced, and how to take the permission back */
+    const spender = async (who) => {
+      if (rpc && ethers.isAddress(who)) {
+        let c = null;
+        try {
+          c = await rpc('eth_getCode', [who, 'latest']);
+        } catch {
+          /* unknown */
+        }
+        if (c === '0x' || /^0xef0100[0-9a-f]{40}$/i.test(c || ''))
+          add(
+            'danger',
+            'This permission goes to a personal address',
+            'An app asks for permissions for its contract, not for a person. Whoever has this address could take your tokens at any time: many thefts happen this way.'
+          );
+        else if (c && (await canChange(rpc, who)))
+          add(
+            'warn',
+            'The code of the contract that spends can be replaced',
+            'Whoever controls it can change what it does later, while your permission stays. Allow only what you need now, and remove the permission afterwards.'
+          );
+      }
+      add('info', 'You can take this permission back', 'It stays until you remove it. All your permissions are in one page.');
+      out.checks[out.checks.length - 1].link = ['/app/permissions', 'Token permissions'];
+    };
     if (method === 'eth_sendTransaction') {
       const tx = p[0] || {};
       const sym = chain.symbol;
@@ -99,6 +144,7 @@ window.FWRequest = (function () {
           );
         else if (n === 0n) add('ok', 'Removes a token permission');
         else add('warn', `Permission to spend ${fmtUnits(n, dec)} ${name}`, `${who} may move up to this amount of your ${name}.`);
+        if (n > 0n) await spender(who);
       } else if (sel === '0xa22cb465') {
         const who = addrAt(0);
         if (BigInt(word(1)) === 1n)
@@ -108,6 +154,7 @@ window.FWRequest = (function () {
             `${who} could take every NFT of this collection. This is how most NFT thefts happen.`
           );
         else add('ok', 'Removes an NFT permission');
+        if (BigInt(word(1)) === 1n) await spender(who);
       } else if (sel === '0x87517c45') {
         const who = addrAt(1);
         fact('Lets this address spend', who, true);
@@ -118,6 +165,7 @@ window.FWRequest = (function () {
             'Permit: a permission to spend your tokens',
             `${who} could move your tokens with this signature, without another approval. Only sign on a site you trust, for an action you started.`
           );
+        if (BigInt(word(2)) > 0n) await spender(who);
       } else if (['0x23b872dd', '0x42842e0e', '0xb88d4fde', '0xf242432a', '0x2eb2c2d6'].includes(sel) && same(addrAt(0), me)) {
         fact('Recipient', addrAt(1), true);
         add('warn', 'Sends your tokens to someone', 'Check the recipient and the amount above.');
@@ -140,6 +188,12 @@ window.FWRequest = (function () {
           'info',
           'Smart contract interaction',
           'The site asks you to call a contract. Fort Check shows what it can see; when in doubt, reject.'
+        );
+      if (to && code !== '0x' && !['0x095ea7b3', '0x39509351', '0xa22cb465', '0xa9059cbb'].includes(sel) && (await canChange(rpc, to)))
+        add(
+          'info',
+          'The code of this contract can be replaced',
+          'Whoever controls it can change what it does later. Many well-known apps work this way: you trust them, not only their code.'
         );
       if (to && code === '0x' && data !== '0x')
         add('warn', 'Data sent to a normal address', 'A normal address cannot run code: the extra data is unusual.');
@@ -267,6 +321,7 @@ window.FWRequest = (function () {
           'This signature can sell or swap your assets at the terms shown. Check the price before signing.'
         );
       else add('info', 'Structured signature', 'Read the details below: they should match what you are doing on the site.');
+      if (/Permit/.test(JSON.stringify(Object.keys(td.types))) && td.message.spender) await spender(td.message.spender);
       out.text = seen(JSON.stringify(shown, null, 2));
       out.run = (w) => w.signTypedData(td.domain, types, td.message);
     } else add('block', 'Unsupported request', 'Fort Wallet does not answer this kind of request.');

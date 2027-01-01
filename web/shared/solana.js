@@ -10,6 +10,8 @@ const { sha512 } = require('@noble/hashes/sha512');
 const { sha256 } = require('@noble/hashes/sha256');
 const { base58, base64 } = require('@scure/base');
 
+const cleanup = require('./solana-cleanup');
+
 const PATH = [44, 501, 0, 0]; // all hardened
 const SYSTEM_PROGRAM = new Uint8Array(32); // 11111111111111111111111111111111
 const LAMPORTS_PER_SOL = 1_000_000_000n;
@@ -297,6 +299,7 @@ function decodeTx(b64) {
       }
     }
   }
+  if (out.kind === 'other' && !t.versioned && cleanup.decode(b64)) out.kind = 'cleanup'; // deposits of token accounts that come back to this wallet, and nothing else (solana-cleanup.js)
   return out;
 }
 
@@ -424,6 +427,7 @@ async function inspectSwap({ b64, me, from, to = null, amount, min = 0n, rpc }) 
 module.exports = {
   xpay: require('./solana-xpay'),
   pocket: require('./solana-pocket'),
+  cleanup,
   inspectSwap,
   WSOL,
   TOKEN_PROGRAM,

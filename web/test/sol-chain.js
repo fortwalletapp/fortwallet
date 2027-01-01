@@ -10,6 +10,9 @@ const kit = require('@solana/kit');
 const X = require('../shared/solana-xpay');
 const NO = { ...X.NO, ...require('../shared/solana-pocket').NO };
 const { base58, base64 } = require('@scure/base');
+const TOKEN22 = 'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb';
+const META = 'metaqbxxUerdq28cj1RbAWkYQm3ybzjb6a8bt518x1s';
+const PROGRAMS = [X.TOKEN, TOKEN22];
 const POCKET = path.join(__dirname, '..', 'lib', 'xpay', 'fortpocket.so');
 const SO = process.env.XPAY_SO || path.join(__dirname, '..', 'lib', 'xpay', 'fortxpay.so');
 
@@ -96,6 +99,96 @@ class SolChain {
     v.setBigUint64(64, v.getBigUint64(64, true) + BigInt(amount), true);
     this.set(at, { lamports: this.rent(165), data: d, owner: X.TOKEN });
     return at;
+  }
+  /** a token account written by hand, of either program: with another deposit, frozen, that somebody else may close, wrapped SOL, or with a tax inside (Token-2022) */
+  account({
+    owner,
+    mint,
+    amount = 0n,
+    program = X.TOKEN,
+    lamports,
+    frozen = false,
+    closer = null,
+    native = false,
+    tax = null,
+    at = this.key().address,
+  }) {
+    const size = tax === null ? 165 : 182;
+    const d = new Uint8Array(size);
+    const v = new DataView(d.buffer);
+    d.set(X.raw(mint), 0);
+    d.set(X.raw(owner), 32);
+    v.setBigUint64(64, BigInt(amount), true);
+    d[108] = frozen ? 2 : 1;
+    const rent = this.rent(size);
+    if (native) {
+      v.setUint32(109, 1, true);
+      v.setBigUint64(113, rent, true);
+    }
+    if (closer) {
+      v.setUint32(129, 1, true);
+      d.set(X.raw(closer), 133);
+    }
+    if (tax !== null) {
+      d[165] = 2;
+      v.setUint16(166, 2, true);
+      v.setUint16(168, 8, true);
+      v.setBigUint64(170, BigInt(tax), true);
+      d.set([7, 0, 0, 0], 178);
+    } // extension 2: transferFeeAmount. 7: immutableOwner
+    this.set(at, { lamports: lamports === undefined ? rent + (native ? BigInt(amount) : 0n) : BigInt(lamports), data: d, owner: program });
+    return at;
+  }
+  /** a token of Token-2022. fee: it takes a tax; still: it cannot be sent to anybody; named: its name is written inside */
+  mint22(decimals = 6, { fee = false, still = false, address = this.key().address } = {}) {
+    const ext = [];
+    if (fee) {
+      const b = new Uint8Array(108);
+      b.set(X.raw(this.key().address), 0);
+      b.set(X.raw(this.key().address), 32);
+      ext.push([1, b]);
+    }
+    if (still) ext.push([9, new Uint8Array()]);
+    const size = ext.length ? 166 + ext.reduce((n, [, b]) => n + 4 + b.length, 0) : 82;
+    const d = new Uint8Array(size);
+    const v = new DataView(d.buffer);
+    v.setUint32(0, 1, true);
+    d.set(X.raw(this.key().address), 4);
+    v.setBigUint64(36, 10n ** 15n, true);
+    d[44] = decimals;
+    d[45] = 1;
+    if (ext.length) {
+      d[165] = 1;
+      let i = 166;
+      for (const [k, b] of ext) {
+        v.setUint16(i, k, true);
+        v.setUint16(i + 2, b.length, true);
+        d.set(b, i + 4);
+        i += 4 + b.length;
+      }
+    }
+    this.set(address, { lamports: this.rent(size), data: d, owner: TOKEN22 });
+    return address;
+  }
+  /** the name of an ordinary token, where Metaplex writes it */
+  name(mint, name, symbol) {
+    const e = new TextEncoder();
+    const pad = (t, n) => {
+      const b = new Uint8Array(4 + n);
+      new DataView(b.buffer).setUint32(0, n, true);
+      b.set(e.encode(t).slice(0, n), 4);
+      return b;
+    };
+    const d = X.concat(
+      new Uint8Array([4]),
+      X.raw(this.key().address),
+      X.raw(mint),
+      pad(name, 32),
+      pad(symbol, 10),
+      pad('', 200),
+      new Uint8Array(400)
+    );
+    this.set(X.derive([e.encode('metadata'), X.raw(META), X.raw(mint)], META), { lamports: this.rent(d.length), data: d, owner: META });
   }
   tokens(owner, mint) {
     const a = this.get(X.ataOf(owner, mint));
@@ -229,23 +322,50 @@ SolChain.prototype.listen = function listen(port = 0) {
           executable: a.executable,
           rentEpoch: 18446744073709552000,
           space: a.data.length,
-          data: o.encoding === 'jsonParsed' && a.programAddress === X.TOKEN && a.data.length === 165 ? parsed(a.data) : b64(a.data),
+          data:
+            o.encoding === 'jsonParsed' && PROGRAMS.includes(a.programAddress)
+              ? parsed(a.data, a.programAddress) || b64(a.data)
+              : b64(a.data),
         }
       : null;
-  const parsed = (d) => {
-    const t = X.reading.token(Uint8Array.from(d));
+  const parsed = (raw, program) => {
+    const d = Uint8Array.from(raw);
+    const v = new DataView(d.buffer);
+    const name = program === TOKEN22 ? 'spl-token-2022' : 'spl-token';
+    if (d.length === 82 || (d.length > 165 && d[165] === 1))
+      return {
+        program: name,
+        space: d.length,
+        parsed: {
+          type: 'mint',
+          info: {
+            decimals: d[44],
+            supply: String(v.getBigUint64(36, true)),
+            isInitialized: true,
+            mintAuthority: v.getUint32(0, true) ? X.b58(d.slice(4, 36)) : null,
+            freezeAuthority: null,
+          },
+        },
+      };
+    if (d.length < 165) return null;
+    const t = X.reading.token(d);
     const m = c.get(t.mint);
     const dec = m ? m.data[44] : 0;
+    const taxed = d.length === 182 && d[166] === 2;
     return {
-      program: 'spl-token',
-      space: 165,
+      program: name,
+      space: d.length,
       parsed: {
         type: 'account',
         info: {
           mint: t.mint,
           owner: t.owner,
-          state: 'initialized',
-          isNative: false,
+          state: t.frozen ? 'frozen' : 'initialized',
+          isNative: v.getUint32(109, true) === 1,
+          ...(v.getUint32(129, true) ? { closeAuthority: X.b58(d.slice(133, 165)) } : {}),
+          ...(taxed
+            ? { extensions: [{ extension: 'transferFeeAmount', state: { withheldAmount: Number(v.getBigUint64(170, true)) } }] }
+            : {}),
           ...(t.spender ? { delegate: t.spender, delegatedAmount: { amount: String(t.allowed), decimals: dec } } : {}),
           tokenAmount: {
             amount: String(t.amount),
@@ -283,16 +403,14 @@ SolChain.prototype.listen = function listen(port = 0) {
             .map((a) => ({ pubkey: a.address, account: shown(a) })),
     getTokenAccountsByOwner: ([owner, f, o]) => ({
       context: ctx(),
-      value:
-        f.programId && f.programId !== X.TOKEN
-          ? []
-          : [...c.svm.getProgramAccounts(X.TOKEN)]
-              .filter((a) => a.data.length === 165 && a.lamports > 0n)
-              .filter((a) => {
-                const t = X.reading.token(Uint8Array.from(a.data));
-                return t.owner === owner && (!f.mint || t.mint === f.mint);
-              })
-              .map((a) => ({ pubkey: a.address, account: shown(a, o) })),
+      value: (f.programId ? PROGRAMS.filter((p) => p === f.programId) : PROGRAMS)
+        .flatMap((p) => [...c.svm.getProgramAccounts(p)])
+        .filter((a) => a.data.length >= 165 && !(a.data.length > 165 && a.data[165] === 1) && a.lamports > 0n)
+        .filter((a) => {
+          const t = X.reading.token(Uint8Array.from(a.data));
+          return t.owner === owner && (!f.mint || t.mint === f.mint);
+        })
+        .map((a) => ({ pubkey: a.address, account: shown(a, o) })),
     }),
     simulateTransaction: ([b, o = {}]) => {
       const t = X.open(b);
@@ -475,6 +593,22 @@ SolChain.prototype.simulate = function simulate(b64, watch) {
 };
 /** for the browser tests: gives money, moves the clock... from another program */
 SolChain.prototype.control = function control(what, j) {
+  if (what === 'account')
+    return this.account({ ...j, amount: BigInt(j.amount || 0), ...(j.lamports ? { lamports: BigInt(j.lamports) } : {}) });
+  if (what === 'mint') {
+    const at = j.program === TOKEN22 ? this.mint22(j.decimals, j) : this.mint(j.decimals);
+    if (j.supply) {
+      const a = this.get(at);
+      const d = Uint8Array.from(a.data);
+      new DataView(d.buffer).setBigUint64(36, BigInt(j.supply), true);
+      this.set(at, { lamports: a.lamports, data: d, owner: a.programAddress });
+    }
+    return at;
+  }
+  if (what === 'name') {
+    this.name(j.mint, j.name, j.symbol);
+    return true;
+  }
   if (what === 'fund') {
     this.fund(j.address, BigInt(j.lamports));
     return this.sol(j.address).toString();
@@ -495,7 +629,7 @@ SolChain.prototype.control = function control(what, j) {
   }
   throw new Error('unknown');
 };
-module.exports = { SolChain, SO, POCKET };
+module.exports = { SolChain, SO, POCKET, TOKEN22 };
 // alone: node test/sol-chain.js <port>   the network, with the real addresses of USDC and USDT. POST /test/fund, /test/tokens, /test/jump... change it by hand
 if (require.main === module) {
   const c = new SolChain();

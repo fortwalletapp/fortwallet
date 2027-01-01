@@ -161,9 +161,12 @@ const publicBitcoin = (c) =>
 
 function loadSolana(env = process.env) {
   if (env.SOLANA_ENABLED === '0') return null;
+  const rpc = env.RPC_SOLANA || SOLANA.rpc;
+  const played = /^https?:\/\/(127\.0\.0\.1|localhost)[:/]/.test(rpc); // a chain played on this computer (tests) has no second door to the real one
   return {
     ...SOLANA,
-    rpc: env.RPC_SOLANA || SOLANA.rpc,
+    rpc,
+    ...(played ? { fallbackRpc: undefined } : {}),
     tokens: env.SOLANA_TOKENS_JSON ? JSON.parse(env.SOLANA_TOKENS_JSON) : SOLANA.tokens,
   };
 }

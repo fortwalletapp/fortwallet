@@ -105,8 +105,8 @@ function makeWallets({ db, now = () => Date.now() }) {
     byId: db.prepare('SELECT * FROM users WHERE id = ? AND parent_id = ?'),
     byRef: db.prepare('SELECT * FROM users WHERE parent_id = ? AND wallet_ref = ?'),
     all: db.prepare('SELECT * FROM users WHERE parent_id = ? ORDER BY id'),
-    add: db.prepare(`INSERT INTO users (email, auth_salt, auth_hash, address, keystore, backup_confirmed, created_at, updated_at, sol_address, btc_address, parent_id, wallet_ref, wallet_no, wallet_kind, label)
-      VALUES (?, '', '', ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
+    add: db.prepare(`INSERT INTO users (email, auth_salt, auth_hash, address, keystore, backup_confirmed, created_at, updated_at, sol_address, btc_address, parent_id, wallet_ref, wallet_no, wallet_kind, label, reserve)
+      VALUES (?, '', '', ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
     label: db.prepare('UPDATE users SET label = ?, updated_at = ? WHERE id = ?'),
     del: db.prepare('DELETE FROM users WHERE id = ? AND parent_id = ?'),
     use: db.prepare('UPDATE sessions SET wallet_id = ? WHERE token_hash = ?'),
@@ -128,6 +128,7 @@ function makeWallets({ db, now = () => Date.now() }) {
     solAddress: u.sol_address || null,
     btcAddress: u.btc_address || null,
     at: u.created_at,
+    ...(u.reserve ? { reserve: true } : {}),
   });
   const family = (account) => [account, ...q.all.all(account.id)];
   return { pick, refOf, view, family, sealed: (u) => ({ ...view(u), box: u.keystore }), q, now };
@@ -224,8 +225,23 @@ function mountWallets(app, { db, wallets, needUser, fail, S, log, onRemove = () 
     while (mine.some((w) => w.wallet_no === no) || taken(a, `Imported wallet ${no}`)) no += 1; // the first number that is free
     const t = now();
     const id = Number(
-      q.add.run(`wallet:${a.id}:${crypto.randomBytes(12).toString('hex')}`, evm, b.box, t, t, sol, btc, a.id, newRef(), no, b.kind, label)
-        .lastInsertRowid
+      q.add.run(
+        `wallet:${a.id}:${crypto.randomBytes(12).toString('hex')}`,
+        evm,
+        b.box,
+        t,
+        t,
+        sol,
+        btc,
+        a.id,
+        newRef(),
+        no,
+        b.kind,
+        label,
+        b.reserve === true && parts.length === 1 && b.kind !== 'sol'
+          ? 1
+          : null /* an address kept out of sight (public/js/quantumapp.js): the pages say what a signature with it does */
+      ).lastInsertRowid
     );
     const w = q.byId.get(id, a.id);
     log(a.id, 'wallet_imported', req);

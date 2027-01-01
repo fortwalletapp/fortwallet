@@ -13,7 +13,8 @@
   if (!imported)
     window.FWWallets.list
       .then((r) => {
-        const l = r.wallets.filter((w) => w.id !== 'main');
+        if (r.wallets.some((w) => w.reserve)) $('#ex-reserve').hidden = false;
+        /* a reserve is the next address of these same words */ const l = r.wallets.filter((w) => w.id !== 'main' && !w.reserve);
         if (!l.length) return;
         const box = $('#ex-others');
         box.append(

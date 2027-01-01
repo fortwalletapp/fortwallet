@@ -260,6 +260,55 @@ test('rpc: the question that a node never answers goes straight to the other doo
   }
 });
 
+test('rpc: a door that was shut is tried again once an hour, while the other one answers: nobody waits for it', async (t) => {
+  assert.ok(RPC.isShut('https://solana-rpc.publicnode.com', 'getTokenAccountsByOwner'), 'the public node is known from the start');
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  let open = false;
+  let hits = 0;
+  const slow = require('node:http').createServer((q, s) => {
+    q.resume();
+    hits += 1;
+    setTimeout(() => {
+      s.statusCode = open ? 200 : 403;
+      s.end(
+        JSON.stringify({ jsonrpc: '2.0', id: 1, ...(open ? { result: 'main' } : { error: { code: -32602, message: 'Request blocked' } }) })
+      );
+    }, 300);
+  });
+  await new Promise((ok) => {
+    slow.listen(0, '127.0.0.1', ok);
+  });
+  const fb = await server(() => [200, { jsonrpc: '2.0', id: 1, result: 'other' }]);
+  const c = { rpc: `http://127.0.0.1:${slow.address().port}`, fallbackRpc: url(fb) };
+  const go = async () => {
+    const at = performance.now();
+    return [await RPC.call(c, 'getTokenAccountsByOwner', [], 3000), performance.now() - at < 250];
+  };
+  const pause = (ms) =>
+    new Promise((ok) => {
+      setTimeout(ok, ms);
+    });
+  try {
+    assert.deepEqual(await go(), ['other', false], 'the first time, one learns it');
+    assert.deepEqual(await go(), ['other', true]);
+    assert.equal(hits, 1);
+    t.mock.timers.tick(3600_001);
+    for (let i = 0; i < 3; i += 1) assert.deepEqual(await go(), ['other', true]);
+    await pause(400);
+    assert.equal(hits, 2, 'one try an hour');
+    assert.deepEqual(await go(), ['other', true]);
+    open = true;
+    t.mock.timers.tick(3600_001);
+    assert.deepEqual(await go(), ['other', true]);
+    await pause(400);
+    assert.equal(hits, 3);
+    assert.ok(!RPC.isShut(c.rpc, 'getTokenAccountsByOwner'));
+    assert.equal((await go())[0], 'main', 'open again');
+  } finally {
+    slow.close();
+    fb.close();
+  }
+});
 test('rpc: a receipt that one node has forgotten is asked to the other one; whoever waits for a payment does not ask it twice every second', async () => {
   let has = null;
   const main = await server(() => [200, { jsonrpc: '2.0', id: 1, result: null }]);

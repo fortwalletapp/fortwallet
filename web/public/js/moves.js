@@ -33,6 +33,7 @@
           : e.kind === 'bridge'
             ? `Moved ${o || i} to another network`
             : `Swapped ${o || i}`;
+    if (e.kind === 'clean') return i ? `Clean up: ${i} came back` : 'Clean up';
     if (e.kind === 'in') return e.about ? `Received about ${i}` : `Received ${i}`;
     if (e.kind === 'out') return `Sent ${o}`;
     return 'Permission or other call';
@@ -45,7 +46,7 @@
     const s = el('summary');
     d.append(s);
     li.append(d);
-    const main = e.moves.find((m) => m.dir === (e.kind === 'in' ? 'in' : 'out')) || e.moves[0];
+    const main = e.moves.find((m) => m.dir === (e.kind === 'in' || e.kind === 'clean' ? 'in' : 'out')) || e.moves[0];
     const mark = el('span', `mv-ic mv-${e.status === 'failed' ? 'bad' : e.kind}`);
     mark.setAttribute('aria-hidden', 'true');
     if (main && !e.hidden)
@@ -70,8 +71,8 @@
     text.append(sub);
     s.append(text);
     const right = el('span', 'mv-right');
-    if (e.usd !== null && ['in', 'out'].includes(e.kind))
-      right.append(el('span', `mv-usd ${e.kind === 'in' ? 'chg-up' : ''}`, `${e.kind === 'in' ? '+' : '−'}${usd(e.usd)}`));
+    if (e.usd !== null && ['in', 'out', 'clean'].includes(e.kind))
+      right.append(el('span', `mv-usd ${e.kind === 'out' ? '' : 'chg-up'}`, `${e.kind === 'out' ? '−' : '+'}${usd(e.usd)}`));
     else if (e.usd !== null) right.append(el('span', 'mv-usd', usd(e.usd)));
     if (e.hidden) right.append(el('span', 'stamp stamp-danger', 'Suspicious'));
     else if (e.status !== 'confirmed')

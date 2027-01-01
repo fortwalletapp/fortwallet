@@ -11,8 +11,10 @@ const { recoverAddress, keccak256, toUtf8Bytes } = require('ethers');
 const { open } = require('./lib/db');
 const S = require('./lib/security');
 const V = require('./views/pages');
+const Files = require('./lib/files');
 const Chains = require('./lib/chains');
 const RPC = require('./lib/rpc');
+const Alchemy = require('./lib/alchemy');
 const SOL = require('./shared/solana');
 const BTC = require('./shared/bitcoin');
 const BtcApi = require('./lib/btcapi');
@@ -164,9 +166,9 @@ function createApp(opts = {}) {
   // every other site is still refused (clickjacking protection).
   const extFrames = [...origins].filter((o) => /^chrome-extension:\/\/[a-p]{32}$/.test(o));
   const CSP =
-    "default-src 'self'; script-src 'self'; style-src 'self' https://fonts.googleapis.com; " +
-    "font-src https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self' https://api.pwnedpasswords.com; " +
-    `frame-ancestors ${extFrames.length ? extFrames.join(' ') : "'none'"}; ` +
+    "default-src 'self'; script-src 'self'; style-src 'self'; " +
+    "font-src 'self'; img-src 'self' data:; connect-src 'self' https://api.pwnedpasswords.com; " +
+    `frame-ancestors ${["'self'", ...extFrames].join(' ')}; ` + // our own pages too: Fort City opens them in a panel (views/world.js)
     "base-uri 'none'; form-action 'self'; object-src 'none'";
   app.use((req, res, next) => {
     if (canonical && req.hostname !== canonical && req.hostname.endsWith(canonical.replace(/^www\./, ''))) {
@@ -175,7 +177,7 @@ function createApp(opts = {}) {
     res.set({
       'Content-Security-Policy': CSP,
       'X-Content-Type-Options': 'nosniff',
-      ...(extFrames.length ? {} : { 'X-Frame-Options': 'DENY' }), // frame-ancestors above says who may frame the site
+      ...(extFrames.length ? {} : { 'X-Frame-Options': 'SAMEORIGIN' }), // frame-ancestors above says who may frame the site
       'Referrer-Policy': 'same-origin',
       'Permissions-Policy': 'camera=(), microphone=(), geolocation=(), payment=()',
       'Cross-Origin-Opener-Policy': 'same-origin',
@@ -184,27 +186,27 @@ function createApp(opts = {}) {
     next();
   });
 
-  // Audit W3: the demo runs inline scripts, so it is sandboxed into its own opaque origin: no cookies, no session,
-  // no access to the wallet pages (it could otherwise use the user's session).
-  const DEMO_SANDBOX = '; sandbox allow-scripts allow-popups allow-popups-to-escape-sandbox allow-top-navigation-by-user-activation';
+  const PUBLIC = path.join(__dirname, 'public');
+  app.use(Files.small(PUBLIC, { dev })); // made small once, kept by the browsers for a year: lib/files.js
   app.use(
-    express.static(path.join(__dirname, 'public'), {
+    express.static(PUBLIC, {
       index: false,
       maxAge: dev ? 0 : '1h',
       setHeaders: (res, p) => {
-        if (p.includes(`${path.sep}demo${path.sep}`))
-          res.set(
-            'Content-Security-Policy',
-            CSP.replace("script-src 'self'", "script-src 'self' 'unsafe-inline'").replace(
-              "style-src 'self'",
-              "style-src 'self' 'unsafe-inline'"
-            ) + DEMO_SANDBOX
-          );
+        if (!dev) res.set('Cache-Control', Files.keep(res, p, PUBLIC, V.version));
+        if (/[\\/](?:folk|mat|ride)[\\/]/.test(p)) {
+          res.set('Cache-Control', dev ? 'public, max-age=0' : 'public, max-age=2592000, immutable');
+          if (p.endsWith('.bin'))
+            res.set('Content-Type', 'application/x-protobuf'); /* a name that Caddy makes smaller on the way: half of it */
+        } /* the figures, the stones, the trees and the mounts of Fort City: public/js/world asks for them with a version */
       },
     })
   );
   I18N.mount(app);
   app.use('/api/x/all/send', express.json({ limit: '100kb' })); // twenty signed rules, and a list of limits for hundreds of stocks
+  app.use('/api/people/photo', express.json({ limit: '96kb' })); // a profile photo, already made small by the page (lib/photo.js)
+  app.use('/api/launch/draft', express.json({ limit: '96kb' })); // the picture of a token, made small in the same way
+  app.use('/api/whispers', express.json({ limit: '40kb' })); // a private message, closed with two locks for each device of two people (lib/whispers.js)
   app.use(express.json({ limit: '24kb' }));
   const Admin = require('./lib/operator');
   const mx = Admin.metrics();
@@ -294,6 +296,25 @@ function createApp(opts = {}) {
   const fail = (res, code, msg) => res.status(code).json({ error: msg });
 
   app.use('/api', api);
+  // the doors that our token opens (lib/doors.js), before the pages and the questions that they close, and the counter where things are paid (lib/counter.js), mounted further down
+  let counter = null;
+  const doors = require('./lib/doors').mountDoors(app, {
+    db,
+    needUser,
+    limiter: S.limiter,
+    holder: () => holdNow(),
+    ours: () => Coin.live(),
+    fortPrice: () => fortNow(),
+    shown: async () => {
+      const c = Coin.live();
+      const h = c && market ? await market.feeds.head(c.chainId, c.chainId === 501 ? c.address : c.address.toLowerCase()) : null;
+      return h ? { usd: h.usd } : null;
+    },
+    isAdmin: (u) => admin.isAdmin(u),
+    place: (req) => ip(req),
+    ...(opts.doors || {}),
+  });
+  app.locals.doors = doors;
 
   // the login code, for those who want it: asked on a device the account does not know (lib/twofactor.js)
   const knownPlace = (id, here) => q.places.all(id).some((r) => S.net(r.ip) === here);
@@ -318,6 +339,7 @@ function createApp(opts = {}) {
   const permissions = require('./lib/permissions').mountPermissions(app, {
     db,
     needUser,
+    elsewhere: (a) => app.locals.score.score(a).then((v) => v.permissions),
     fail,
     limiter: S.limiter,
     RPC,
@@ -338,8 +360,23 @@ function createApp(opts = {}) {
     reservedIds: [solana && solana.id, bitcoin && bitcoin.id, 501, 20000000000001].filter(Boolean),
   });
   const chainFor = (user, id) => chainById.get(Number(id)) || nets.find(user, id);
+  const Rewards = require('./lib/rewards');
+  const rewardsEnv = opts.rewardsEnv || process.env;
+  const swapConfirmed = async (t) => {
+    if (t.status === 'confirmed') return true;
+    if (t.status === 'failed') return false;
+    if (solana && t.chain_id === solana.id) {
+      const s = ((await RPC.call(solana, 'getSignatureStatuses', [[t.hash], { searchTransactionHistory: true }], 8000)).value || [])[0];
+      return !s ? null : s.err ? false : s.confirmationStatus !== 'processed' || null;
+    }
+    const c = chainById.get(t.chain_id) || nets.catalog.get(t.chain_id);
+    if (!c) return false;
+    const r = await RPC.call(c, 'eth_getTransactionReceipt', [t.hash], 8000);
+    return r ? r.status === '0x1' : null; // null: not known yet
+  };
   const referrals = require('./lib/referrals').makeReferrals({
     db,
+    shared: () => !!Rewards.settings(rewardsEnv),
     hasVault: async (address) => {
       const ids = Object.keys(vaultFactories)
         .map((id) => chainById.get(Number(id)))
@@ -353,18 +390,7 @@ function createApp(opts = {}) {
       );
       return r.some(Boolean);
     },
-    confirmed: async (t) => {
-      if (t.status === 'confirmed') return true;
-      if (t.status === 'failed') return false;
-      if (solana && t.chain_id === solana.id) {
-        const s = ((await RPC.call(solana, 'getSignatureStatuses', [[t.hash], { searchTransactionHistory: true }], 8000)).value || [])[0];
-        return !!s && !s.err && s.confirmationStatus !== 'processed';
-      }
-      const c = chainById.get(t.chain_id) || nets.catalog.get(t.chain_id);
-      if (!c) return false;
-      const r = await RPC.call(c, 'eth_getTransactionReceipt', [t.hash], 8000);
-      return !!r && r.status === '0x1';
-    },
+    confirmed: swapConfirmed,
   });
   app.get('/api/referrals', needAccount, async (req, res) => {
     await Promise.race([referrals.refresh(req.user.id).catch(() => {}), new Promise((ok) => setTimeout(ok, 6000))]);
@@ -682,41 +708,17 @@ function createApp(opts = {}) {
     res.json({ list: m.list, at: m.at });
   });
 
-  const prices = { at: 0, good: 0, data: {}, change: {} }; // at: last try, good: last real answer
-  async function getPrices() {
-    if (Date.now() - prices.at < 60_000) return prices.data;
-    const ids = [
-      ...new Set(
-        [
-          ...chains.map((c) => c.priceId),
-          ...[...nets.catalog.values()].map((c) => c.priceId),
-          ...Object.values(require('./lib/known')).map((k) => k.priceId),
-          solana && solana.priceId,
-          bitcoin && bitcoin.priceId,
-        ].filter(Boolean)
-      ),
-    ].join(',');
-    try {
-      const ctrl = new AbortController();
-      const t = setTimeout(() => ctrl.abort(), 5000);
-      const r = await fetch(`https://api.coingecko.com/api/v3/simple/price?ids=${ids}&vs_currencies=usd&include_24hr_change=true`, {
-        signal: ctrl.signal,
-      });
-      clearTimeout(t);
-      if (!r.ok) throw new Error(`HTTP ${r.status}`); // "too many requests" is no price list: keep the last one
-      const j = await r.json();
-      prices.data = Object.fromEntries(Object.entries(j).map(([k, v]) => [k, v.usd]));
-      prices.change = Object.fromEntries(
-        Object.entries(j)
-          .filter(([, v]) => Number.isFinite(v.usd_24h_change))
-          .map(([k, v]) => [k, v.usd_24h_change])
-      );
-      prices.at = prices.good = Date.now();
-    } catch {
-      prices.at = Date.now() - 30_000; /* prices are optional: retry in 30 s, balances still show */
-    }
-    return prices.data;
-  }
+  const pricing = require('./lib/prices').makePrices({
+    ids: () => [
+      ...chains.map((c) => c.priceId),
+      ...[...nets.catalog.values()].map((c) => c.priceId),
+      ...Object.values(require('./lib/known')).map((k) => k.priceId),
+      solana && solana.priceId,
+      bitcoin && bitcoin.priceId,
+    ],
+  });
+  const prices = pricing.state;
+  const getPrices = pricing.read;
 
   // Holdings per network, kept 60 s (a full scan reads hundreds of token balances). After a transaction the
   // user's entries are dropped.
@@ -725,30 +727,152 @@ function createApp(opts = {}) {
   const forgetHoldings = (u) => {
     const a = u.parent_id ? q.userById.get(u.parent_id) : u;
     const all = new Set([u, ...(a ? wallets.family(a) : [])].flatMap((w) => [w.address, w.sol_address, w.btc_address]).filter(Boolean));
-    for (const k of holdCache.keys()) if (all.has(k.split('|')[0])) holdCache.delete(k);
-  }; // of every wallet of this person: money often goes from one to another
+    for (const m of [holdCache, whole])
+      for (const [k, v] of m)
+        if (all.has(k.split('|')[0])) {
+          if (m === whole) v.at = Math.min(v.at, Date.now() - WHOLE + 60_000);
+          else m.delete(k);
+        }
+  }; // of every wallet of this person: money often goes from one to another. In a minute, all the tokens are looked at again
   const LIFI_IDS = new Set([1, 10, 56, 137, 4663, 8453, 42161, 501]); // networks the route service lists tokens for
   const scanEnv = opts.holdingsScanLimit ?? process.env.HOLDINGS_SCAN_LIMIT; // tests on forks set 0 (forks fetch each contract upstream)
   const scanMax = scanEnv === undefined || scanEnv === '' ? Infinity : Math.max(0, Number(scanEnv) || 0);
   // a network added by hand has its own RPC per user: its balances are never shared between two accounts
   const holdKey = (c, owner, userId) => `${owner}|${c.id}${c.custom ? `|${userId}` : ''}`;
-  async function holdingsRow(c, owner, userId, isSol, fresh) {
+  // every token that arrived at an address, even on no list (lib/arrivals.js): looked for while the page is answered, and shown a moment later
+  const arrivals = require('./lib/arrivals').makeArrivals({
+    db,
+    call: RPC.call,
+    fetchImpl: Alchemy.door,
+    key: String(process.env.ALCHEMY_KEY || '').trim(),
+    nodeOf: (id, k) => require('./lib/track').nodeOf(id, k),
+    picture: (...a) => logos.hint(...a),
+    ...(opts.arrivals || {}),
+  });
+  const lookFor = (c, owner, u, fresh) =>
+    c.testnet || c.custom || scanMax === 0
+      ? null
+      : arrivals.look(c, owner, { born: u.parent_id ? 0 : u.created_at, fresh }).then(
+          (n) => {
+            if (n) holdCache.delete(holdKey(c, owner, u.id));
+            return n;
+          },
+          () => null
+        );
+  async function solRow(c, owner, list, extra) {
+    // a token that no list knows is named a moment later, for the next look
+    const names = { get: (mint) => arrivals.names(c.id, [mint]).get(mint) };
+    const r = await Holdings.sol(c, owner, { call: RPC.call, list, extra, names });
+    const mute = r.assets.filter((a) => a.symbol === 'Unknown token').map((a) => a.token);
+    if (mute.length && scanMax > 0)
+      arrivals.learn(c.id, 'solana', mute).then(
+        (n) => {
+          if (n) for (const k of holdCache.keys()) if (k.startsWith(`${owner}|${c.id}`)) holdCache.delete(k);
+        },
+        () => {}
+      );
+    return r; // (their pictures come with their names)
+  }
+  // The lists hold 18,000 tokens. All of them are looked at when a wallet is seen for the first time, then every five minutes, or a minute after its owner moved money. In between, one reads what it
+  // holds, what was bought here and what arrived (lib/arrivals.js). The same question is never on its way twice, and eight networks at most are read whole at the same time, for the whole site: on
+  // 31 December 2026, pages that asked again every two seconds each started a whole reading, and the site answered nobody any more.
+  const whole = new Map();
+  const WHOLE = 5 * 60_000;
+  const reading = new Map();
+  let busyWhole = 0;
+  const line = [];
+  const inTurn = async (f) => {
+    while (busyWhole >= 8)
+      await new Promise((ok) => {
+        line.push(ok);
+      });
+    busyWhole += 1;
+    try {
+      return await f();
+    } finally {
+      busyWhole -= 1;
+      const next = line.shift();
+      if (next) next();
+    }
+  };
+  function holdingsRow(c, owner, userId, isSol, fresh) {
     const k = holdKey(c, owner, userId);
     const hit = holdCache.get(k);
-    if (hit && !fresh && Date.now() - hit.at < 60_000) return hit.row;
+    if (hit && !fresh && Date.now() - hit.at < 60_000) return Promise.resolve(hit.row);
+    const on = reading.get(k);
+    if (on && (!fresh || on.all || Date.now() - on.at < 3000)) return on.p;
+    const w = whole.get(k);
+    const all = !isSol && (!w || Date.now() - w.at > (fresh ? 60_000 : WHOLE));
+    const me = { all, at: Date.now() };
+    me.p = readRow(c, owner, userId, isSol, { k, hit, all, w }).finally(() => {
+      if (reading.get(k) === me) reading.delete(k);
+    });
+    reading.set(k, me);
+    return me.p;
+  }
+  async function readRow(c, owner, userId, isSol, { k, hit, all, w }) {
     try {
-      const list = LIFI_IDS.has(c.id) || nets.catalog.has(c.id) ? await tokenList(c.id).catch(() => []) : [];
-      const extra = q.watched.all(userId, c.id).map((w) => ({ address: w.token, symbol: w.symbol, name: w.symbol, decimals: w.decimals }));
+      let lost = false;
+      const list =
+        LIFI_IDS.has(c.id) || nets.catalog.has(c.id)
+          ? await tokenList(c.id).catch(() => {
+              lost = true;
+              return [];
+            })
+          : []; // lost: no list at this moment, so no whole reading either
+      const fort = Coin.live();
+      const extra = [
+        ...(fort && fort.chainId === c.id && !isSol
+          ? [{ address: fort.address, symbol: fort.symbol, name: fort.name, decimals: fort.decimals }]
+          : []),
+        ...q.watched
+          .all(userId, c.id)
+          .map((w) => ({ address: w.token, symbol: w.symbol, name: w.symbol, decimals: w.decimals, mine: true })),
+      ]; // our own token is always read, even when one has none
       // (HOLDINGS_SCAN_LIMIT=0, on test forks, also skips them: a fork fetches each contract from upstream)
       const scan =
         stocks.enabled && c.id === stockChain && scanMax > 0
           ? (await stocks.registry()).list.map((t) => ({ address: t.address, symbol: t.symbol, name: t.name, decimals: t.decimals }))
           : [];
-      const r = isSol
-        ? await Holdings.sol(c, owner, { call: RPC.call, list })
-        : await Holdings.evm(c, owner, { call: RPC.call, list, extra, scan, max: scanMax });
-      const row = { chainId: c.id, assets: r.assets, partial: r.partial, at: Date.now() };
-      holdCache.set(k, { at: Date.now(), row });
+      const ask = () =>
+        Holdings.evm(c, owner, {
+          call: RPC.call,
+          list,
+          extra,
+          scan,
+          max: scanMax,
+          found: arrivals.of(c.id, owner),
+          pick: all ? null : w.pick,
+          held: w ? w.pick : null,
+        });
+      const r = isSol ? await solRow(c, owner, list, extra) : all && list.length > 400 ? await inTurn(ask) : await ask();
+      if (lost && all && !isSol) r.partial = true;
+      if (!isSol) {
+        const held = r.assets.filter((a) => a.token).map((a) => a.token.toLowerCase());
+        if (!all) held.forEach((t) => w.pick.add(t));
+        else {
+          if (whole.size > 20_000) whole.clear();
+          const ever = !r.partial || Boolean(w && w.ever);
+          const tries = ever ? 0 : ((w && w.tries) || 0) + 1;
+          whole.set(k, {
+            at: r.partial ? Date.now() - WHOLE + (ever ? 120_000 : [12_000, 18_000, 30_000, 60_000][tries - 1] || 120_000) : Date.now(),
+            pick: new Set([...(r.partial && w ? w.pick : []), ...held]),
+            partial: r.partial,
+            ever,
+            tries,
+          });
+        }
+      } // a network that refused a part of it is looked at whole again in two minutes; as long as it never gave everything, after a few seconds, and until then the page says that it is still reading (five times at most: a network that never answers does not keep the page waiting for ever)
+      const seen = isSol ? null : whole.get(k);
+      const early = Boolean(seen && !seen.ever && seen.tries < 6);
+      const row = {
+        chainId: c.id,
+        assets: r.assets,
+        partial: r.partial || (!all && !isSol && w.partial),
+        at: Date.now(),
+        ...(early ? { updating: true } : {}),
+      };
+      holdCache.set(k, { at: Date.now() - (early ? 60_000 - Math.min(60_000, Math.max(1000, seen.at + WHOLE - Date.now())) : 0), row }); // kept until the next whole reading
       return row;
     } catch {
       // keep showing the last balances we read, marked as such
@@ -778,6 +902,71 @@ function createApp(opts = {}) {
         : { chainId: bitcoin.id, assets: [], error: 'Network unreachable right now.' };
     }
   }
+  /** an answer that one waits for, but not for long: null after that */ const within = (p, ms) =>
+    Promise.race([
+      Promise.resolve(p).catch(() => null),
+      new Promise((ok) => {
+        setTimeout(() => ok(null), ms).unref();
+      }),
+    ]);
+  /** the same, and whether it is only late: a price that did not come in time is asked again two seconds later by the page */ const soon =
+    async (p, ms) => {
+      let out = false;
+      const v = await Promise.race([
+        Promise.resolve(p).catch(() => null),
+        new Promise((ok) => {
+          setTimeout(() => {
+            out = true;
+            ok(null);
+          }, ms).unref();
+        }),
+      ]);
+      return { v, late: v === null && out };
+    };
+  /** what our token is worth, for the eyes: the sure price first (lib/tokenprice.js), else the one of its market. Nobody pays with this one */
+  const fortSeen = async () => {
+    const p = await fortNow().catch(() => null);
+    if (p && p.usd > 0) return p.usd;
+    const c = Coin.live();
+    const h = c && market ? await market.feeds.head(c.chainId, c.chainId === 501 ? c.address : c.address.toLowerCase()) : null;
+    return h && h.usd > 0 ? h.usd : null;
+  };
+  /** the prices of the last ten minutes: while a new one is on its way, the total never falls because of it */
+  const lastPx = new Map();
+  const keepPx = (k, usd) => {
+    if (lastPx.size > 20_000) lastPx.clear();
+    lastPx.set(k, { usd, at: Date.now() });
+    return usd;
+  };
+  const hadPx = (k) => {
+    const x = lastPx.get(k);
+    return x && Date.now() - x.at < 600_000 ? x.usd : null;
+  };
+  /** the price of the tokens that the list of the route service does not price: bought here on their first day, or received from somebody. The deepest market speaks, and it needs $1,000 (lib/spot.js) */
+  async function latePrices(rows, ms) {
+    const out = new Map();
+    await Promise.all(
+      rows.map(async (r) => {
+        const c = chainById.get(r.chainId) || (solana && solana.id === r.chainId ? solana : null);
+        if (!c || c.testnet) return;
+        const l = r.assets
+          .filter((a) => a.token && a.price === null && a.balance && a.balance !== '0' && !Coin.isOurs(r.chainId, a.token))
+          .map((a) => a.token)
+          .slice(0, 90);
+        if (!l.length) return;
+        const m = await soon(spot.prices(r.chainId, l), ms);
+        if (m.v) for (const [t, v] of m.v) out.set(`${r.chainId}|${t}`, keepPx(`${r.chainId}|${t}`, v));
+        if (m.late)
+          for (const t of l) {
+            const k = `${r.chainId}|${r.chainId === 501 ? t : t.toLowerCase()}`;
+            const v = hadPx(k);
+            if (v) out.set(k, v);
+            else out.set(`late|${r.chainId}`, true);
+          }
+      })
+    );
+    return out;
+  }
   app.get('/api/portfolio', needUser, async (req, res) => {
     const addr = req.user.address;
     // "Refresh" reads everything again, up to 10 times a minute per user (then the 60 s copy is used)
@@ -787,6 +976,8 @@ function createApp(opts = {}) {
     // quick=1 (dashboard, Send): answer within PORTFOLIO_SOFT_MS with what is ready. A slow network keeps loading in the
     // background (its result fills the 60 s cache) and is marked "updating", with its last known balances if any.
     const quick = req.query.quick === '1';
+    const only = /^\d{1,12}$/.test(String(req.query.only || '')) ? Number(req.query.only) : null;
+    const want = (c) => only === null || c.id === only; // only=8453: this network alone, for a page that works on one of them
     const soft = Number(process.env.PORTFOLIO_SOFT_MS || 2500);
     const race = (c, p) =>
       !quick
@@ -808,13 +999,29 @@ function createApp(opts = {}) {
           ]);
     const mine = nets.added(req.user);
     const mineById = new Map(mine.map((c) => [c.id, c]));
+    // a network is read while one looks for tokens that just arrived there: when there is a new one, its balances are read once more
+    const withNew = async (c, p, look) => {
+      const row = await p;
+      const n = await within(look, quick ? 700 : 6000);
+      return n ? holdingsRow(c, addr, req.user.id, false, true) : row;
+    };
     const rows = await Promise.all([
-      ...(addr ? [...chains, ...mine] : []).map((c) => race(c, holdingsRow(c, addr, req.user.id, false, fresh))), // an imported Solana or Bitcoin key has no address on these networks
-      ...(solana && req.user.sol_address ? [race(solana, holdingsRow(solana, req.user.sol_address, req.user.id, true, fresh))] : []),
-      ...(bitcoin && req.user.btc_address ? [race(bitcoin, btcRow(req.user.btc_address, fresh))] : []),
+      ...(addr ? [...chains, ...mine] : [])
+        .filter(want)
+        .map((c) => race(c, withNew(c, holdingsRow(c, addr, req.user.id, false, fresh), lookFor(c, addr, req.user, fresh)))), // an imported Solana or Bitcoin key has no address on these networks
+      ...(solana && want(solana) && req.user.sol_address
+        ? [race(solana, holdingsRow(solana, req.user.sol_address, req.user.id, true, fresh))]
+        : []),
+      ...(bitcoin && want(bitcoin) && req.user.btc_address ? [race(bitcoin, btcRow(req.user.btc_address, fresh))] : []),
     ]);
     const px = await pricesP;
     const pxChange = prices.change;
+    const more = await latePrices(rows, quick ? 1200 : 7000);
+    const fort = Coin.live();
+    const fortGot = fort && rows.some((r) => r.chainId === fort.chainId) ? await soon(fortSeen(), quick ? 1200 : 7000) : { v: null };
+    const fortKey = fort ? `${fort.chainId}|${fort.address}` : '';
+    const fortUsd = fortGot.v ? keepPx(fortKey, fortGot.v) : fort ? hadPx(fortKey) : null;
+    if (fortGot.late && !fortUsd) more.set(`late|${fort.chainId}`, true);
     const stockPx =
       stocks.enabled && rows.some((r) => r.chainId === stockChain)
         ? await stocks.prices().catch(() => ({ byAddr: new Map() }))
@@ -828,10 +1035,19 @@ function createApp(opts = {}) {
         (bitcoin && bitcoin.id === row.chainId ? bitcoin : null);
       return {
         ...row,
+        ...((addr && arrivals.first(row.chainId, addr)) || more.has(`late|${row.chainId}`) ? { updating: true } : {}),
         assets: row.assets.map((a) => {
           const stock = a.token ? stocks.find(row.chainId, a.token) : null;
           const sp = stock ? stockPx.byAddr.get(a.token.toLowerCase()) : null;
-          const usd = sp ? sp.usd : a.token ? a.price : (px[c.priceId] ?? (c.ownPriceOnly ? null : a.price) ?? null);
+          const own = Coin.isOurs(row.chainId, a.token);
+          const usd = sp
+            ? sp.usd
+            : a.token
+              ? (a.price ??
+                (own ? fortUsd : null) ??
+                more.get(`${row.chainId}|${row.chainId === 501 ? a.token : a.token.toLowerCase()}`) ??
+                null)
+              : (px[c.priceId] ?? (c.ownPriceOnly ? null : a.price) ?? null);
           // change over 24 h: the price source's own figure for network coins; for tokens, against the price this
           // site saw 24 hours ago (none for dollar tokens priced at $1, none before 24 hours of history)
           const fixed =
@@ -846,9 +1062,11 @@ function createApp(opts = {}) {
             decimals: a.decimals,
             balance: a.balance,
             known: a.known || !!stock,
-            usd,
+            usd: a.found ? null : usd,
+            ...(a.found && usd ? { about: usd } : {}) /* nobody checked it: its price is shown apart, and no page adds it to a total */,
             change24h: change24h === null || !Number.isFinite(change24h) ? null : Math.round(change24h * 100) / 100,
             ...(stock ? { stock: true } : {}),
+            ...(own ? { ours: true } : a.mine ? { mine: true } : a.found ? { found: true } : {}),
           };
         }),
       };
@@ -858,13 +1076,21 @@ function createApp(opts = {}) {
     } catch {
       /* the history is optional */
     }
+    if (scanMax > 0)
+      for (const r of rows) {
+        const l = r.assets.filter((a) => a.token && (a.found || a.mine)).map((a) => a.token);
+        if (l.length) arrivals.learn(r.chainId, require('./lib/logos').DS_CHAIN[r.chainId], l).catch(() => {});
+      } // the pictures of what no list knows
     res.json({
       address: addr || null,
       solAddress: req.user.sol_address || null,
       btcAddress: req.user.btc_address || null,
       chains: out,
+      ...(fort && (fort.chainId === 501 ? req.user.sol_address : addr) && (fort.chainId === 501 ? solana : chainById.get(fort.chainId))
+        ? { fort: { chainId: fort.chainId, token: fort.address, symbol: fort.symbol, name: fort.name, decimals: fort.decimals } }
+        : {}),
       at: Date.now(),
-      updating: rows.some((r) => r.updating),
+      updating: out.some((r) => r.updating),
     });
   });
 
@@ -1390,24 +1616,40 @@ function createApp(opts = {}) {
     ].map((f) => topicId(f).slice(0, 10))
   );
   // The dollar value of each route served, remembered by the exact transaction it asks to sign: when that transaction
-  // comes back signed, its value is known without asking the browser (used only to count invites).
+  // comes back signed, its value is known without asking the browser (used only to count invites, and the fees that are shared).
   const routes = new Map();
   const solMsg = (b64) => {
     const b = Buffer.from(String(b64), 'base64');
     return b.subarray(1 + 64 * (b[0] || 0)).toString('base64');
   };
   const routeKey = (uid, id, data) => `${uid}|${id}|${S.sha256(id === 501 ? solMsg(data) : String(data).toLowerCase())}`;
-  function rememberRoute(uid, id, quote) {
+  // sound: paid with the coin of the network, or with a token of its short list (lib/moves.js). Anyone can make two tokens, give them a price, and exchange
+  // them: our fee, taken in the token that is paid, is then worth nothing. Only a sound swap counts when fees are shared (lib/rewards.js).
+  const CORE_TOKENS = require('./lib/moves').CORE;
+  const soundToken = (id, a) => {
+    const x = String(a || '').toLowerCase();
+    const c = chainById.get(id) || nets.catalog.get(id) || {};
+    return (
+      /^0x0{40}$/.test(x) ||
+      x === '0x' + 'e'.repeat(40) ||
+      x === '1'.repeat(32) ||
+      (!!c.nativeAlias && x === c.nativeAlias.toLowerCase()) ||
+      (CORE_TOKENS[id] || []).some((t) => String(t.address).toLowerCase() === x) ||
+      (c.tokens || []).some((t) => !c.custom && String(t.address).toLowerCase() === x)
+    );
+  };
+  function rememberRoute(uid, id, quote, fee = 0, fromToken = null) {
     const e = quote.estimate || {};
-    const usd = Math.min(Number(e.fromAmountUSD) || 0, (Number(e.toAmountUSD) || 0) * 1.1);
+    const paid = Number(e.fromAmountUSD) || 0;
+    const sound = paid > 0 && soundToken(id, fromToken);
+    const usd = sound ? paid : Math.min(paid, (Number(e.toAmountUSD) || 0) * 1.1);
     if (!(usd > 0) || !quote.transactionRequest || !quote.transactionRequest.data) return;
     if (routes.size > 5000) for (const [k, v] of routes) if (Date.now() - v.at > 600_000 || routes.size > 5000) routes.delete(k);
-    routes.set(routeKey(uid, id, quote.transactionRequest.data), { usd, at: Date.now() });
+    routes.set(routeKey(uid, id, quote.transactionRequest.data), { usd, fee: sound ? usd * fee : null, at: Date.now() });
   }
   const routeUsd = (uid, id, data) => {
     if (!data || data === '0x') return null;
-    const r = routes.get(routeKey(uid, id, data));
-    return r ? r.usd : null;
+    return routes.get(routeKey(uid, id, data)) || null;
   };
   /** whose signature is this? Another wallet of the same account may have signed: a page left open, or the browser extension. It is then recorded there. Else: the wallet of the request */
   const signedBy = (req, field, address) => {
@@ -1465,7 +1707,7 @@ function createApp(opts = {}) {
           Date.now()
         );
         const usd = routeUsd(req.user.id, solana.id, String(params[0]));
-        if (usd) referrals.recordUsd(req.user.id, solana.id, decoded.signature, usd);
+        if (usd) referrals.recordUsd(req.user.id, solana.id, decoded.signature, usd.usd, usd.fee);
         log(req.user.id, 'transaction_sent', req);
         forgetHoldings(req.user);
       }
@@ -1494,7 +1736,7 @@ function createApp(opts = {}) {
     const b = req.body || {};
     const reply = (obj) => res.json({ jsonrpc: '2.0', id: b.id ?? 1, ...obj });
     if (!c) return reply({ error: { code: -32000, message: 'Unknown network.' } });
-    if (Array.isArray(b) || !RPC.ALLOWED.has(b.method)) return reply({ error: { code: -32601, message: 'Method not allowed.' } });
+    if (Array.isArray(b) || !RPC.allowed(b)) return reply({ error: { code: -32601, message: 'Method not allowed.' } });
     if (!rpcLimit.check(req.user.id)) return reply({ error: { code: -32005, message: 'Too many requests. Slow down.' } });
     rpcLimit.hit(req.user.id);
     let decoded = null;
@@ -1554,7 +1796,7 @@ function createApp(opts = {}) {
         q.insertTx.run(req.user.id, c.id, decoded.hash, decoded.recipient, decoded.token, decoded.amount, decoded.kind, Date.now());
         if (decoded.from.toLowerCase() === req.user.address.toLowerCase()) permissions.record(req.user.id, c.id, decoded);
         const usd = routeUsd(req.user.id, c.id, decoded.data);
-        if (usd) referrals.recordUsd(req.user.id, c.id, decoded.hash, usd);
+        if (usd) referrals.recordUsd(req.user.id, c.id, decoded.hash, usd.usd, usd.fee);
         log(req.user.id, 'transaction_sent', req);
         forgetHoldings(req.user);
       }
@@ -1759,6 +2001,25 @@ function createApp(opts = {}) {
   }; // maxAge: for amounts worked out of the price
   // no fee: five friends invited. Lower in steps for holders of the platform's token (lib/holder.js, off until HOLDER_TOKEN is set)
   // The rule can also come from the token of the home page (lib/coin.js): it then starts, changes and stops without a restart
+  // At once: what counts is what the wallets of the account, their vaults and their locks hold now
+  const vaultAt = (chainId, c) => async (a) => {
+    const f = vaultFactories[chainId];
+    if (!f) return null;
+    const x = await RPC.call(c, 'eth_call', [{ to: f, data: VF.encodeFunctionData('vaultOf', [a]) }, 'latest'], 6000);
+    return BigInt(x === '0x' ? 0 : x) ? '0x' + x.slice(26, 66) : null;
+  };
+  const holderOf = (rule, c) =>
+    Holder.makeHolder({
+      rule,
+      chain: c,
+      call: opts.holderCall || RPC.call,
+      now: opts.holderNow,
+      family: (u) => [q.userById.get(rootOf(u)) || u, ...wallets.q.all.all(rootOf(u))],
+      vaultOf: rule ? vaultAt(rule.chainId, c) : undefined,
+      locksOf: (list) => (locks && rule ? locks.of(rule.chainId, rule.address, list) : []),
+    });
+  let locks = null;
+  let launch = null; // the locker and the launchpad come later (lib/locks.js, lib/launch.js)
   let holder = null;
   let ruleKey = null;
   const holdNow = () => {
@@ -1766,37 +2027,20 @@ function createApp(opts = {}) {
     const key = holdRule ? JSON.stringify(holdRule) : '';
     if (key === ruleKey) return holder;
     ruleKey = key;
-    if (holder) holder.stop();
     const holdChain =
       holdRule &&
       (solana && holdRule.chainId === solana.id ? solana : chainById.get(holdRule.chainId) || nets.catalog.get(holdRule.chainId));
     if (process.env.HOLDER_TOKEN && !holdChain)
       console.warn('HOLDER_TOKEN: not understood, ignored. Write it as <network id>:<token address>, for example 8453:0x...');
-    holder = Holder.makeHolder({
-      store: holdRule && holdChain ? Holder.dbStore(db, holdRule) : undefined,
-      users: () => db.prepare('SELECT id, address, sol_address FROM users').all(),
-      now: opts.holderNow,
-      rule: holdRule,
-      chain: holdChain,
-      call: opts.holderCall || RPC.call,
-      vaultOf: async (a) => {
-        const f = vaultFactories[holdRule.chainId];
-        if (!f) return null;
-        const x = await RPC.call(holdChain, 'eth_call', [{ to: f, data: VF.encodeFunctionData('vaultOf', [a]) }, 'latest'], 6000);
-        return BigInt(x === '0x' ? 0 : x) ? '0x' + x.slice(26, 66) : null;
-      },
-    });
-    if (!opts.noTimers && lifiCfg.fee) holder.start();
+    holder = holderOf(holdChain ? holdRule : null, holdChain);
     return holder;
   };
   holdNow();
-  // { fee, holder }: holder says why it is lower, or when it will be
+  // { fee, holder }: holder says why it is lower
   const feeOf = async (user) => {
     if (!lifiCfg.fee || referrals.isFree(rootOf(user))) return { fee: 0, holder: null };
-    const [h] = (await Promise.all([user, ...(user.parent_id ? [q.userById.get(user.parent_id)] : [])].map((u) => holdNow().status(u))))
-      .filter(Boolean)
-      .sort((x, y) => (x.fee ?? 1) - (y.fee ?? 1)); // the token held by the wallet in use, or by the main one
-    return { fee: h && h.fee !== null ? Math.min(h.fee, lifiCfg.fee) : lifiCfg.fee, holder: h || null };
+    const h = await holdNow().status(user);
+    return { fee: h ? Math.min(h.fee, lifiCfg.fee) : lifiCfg.fee, holder: h }; // the token held by all the wallets of the account together
   };
   const tokenCache = new Map();
   const tradeLimit = S.limiter(60, 60_000);
@@ -1873,14 +2117,57 @@ function createApp(opts = {}) {
   // a second "USDG" on Robinhood Chain that exists in 1,100 copies and has no market: only the real one (Global Dollar) is offered
   const DEAD = { 4663: new Set(['0x0a3b763d66c0e8c7555c986a3701e1dc1bf3954f']) };
   const sanePrice = (p) => (Number(p) > 0 && Number(p) < 1_000_000 ? Number(p) : null); // the lists hold a few absurd prices (billions for one token): better none than a false balance
+  // Kept ten minutes, and asked once for everybody. For ten more minutes the last list is given at once while the next one is on its way: nobody waits for it. When the route service does not answer, the
+  // last one stays: without it, the tokens of a wallet would vanish from its page. After an hour, without its prices: nobody is told an old price
+  const listAsk = new Map();
+  const LIST = 10 * 60_000;
+  const aged = (h) => {
+    if (!h.bare && Date.now() - h.from > 6 * LIST) {
+      h.list = h.list.map((t) => ({ ...t, priceUSD: null }));
+      h.bare = true;
+    }
+    return h.list;
+  };
   async function tokenList(id) {
     if (!usesLifi(id)) {
       const c = nets.catalog.get(id);
       return c ? directList(c, await coinUsd(c)) : [];
     }
-    const hit = tokenCache.get(id);
     const mark = Coin.version();
-    if (hit && hit.mark === mark && Date.now() - hit.at < 10 * 60_000) return hit.list;
+    const hit = tokenCache.get(id);
+    const had = hit && hit.mark === mark ? hit : null;
+    if (had && Date.now() - had.at < LIST) return aged(had);
+    let on = listAsk.get(id);
+    if (!on || on.mark !== mark) {
+      on = {
+        mark,
+        p: readList(id, mark)
+          .catch((e) => {
+            const old = tokenCache.get(id);
+            if (!old || old.mark !== mark) throw e;
+            if (Date.now() - old.at >= LIST) {
+              old.at = Date.now() - LIST + 60_000;
+              old.failed = true;
+            }
+            return aged(old);
+          })
+          .finally(() => {
+            if (listAsk.get(id) === on) listAsk.delete(id);
+          }),
+      };
+      listAsk.set(id, on); // (after a failure, asked again in a minute)
+    }
+    if (had && (had.failed || Date.now() - had.from < 2 * LIST)) {
+      on.p.catch(() => {});
+      return aged(had);
+    }
+    return on.p;
+  }
+  if (!opts.noTimers)
+    setTimeout(() => {
+      for (const id of LIFI_IDS) if (chainById.has(id) || (solana && solana.id === id)) tokenList(id).catch(() => {});
+    }, 500).unref(); // the first member after a restart does not wait for them either
+  async function readList(id, mark) {
     const j = await lifiGet('/tokens', { chains: LIFI.toLifi(id) }, lifiCfg);
     const list = (j.tokens[String(LIFI.toLifi(id))] || [])
       .filter((t) => !(DEAD[id] && DEAD[id].has(String(t.address).toLowerCase())))
@@ -1908,7 +2195,9 @@ function createApp(opts = {}) {
         ours: true,
       });
     } // our own token: the owner of the site gave its address (lib/coin.js)
-    tokenCache.set(id, { at: Date.now(), list, mark });
+    const had = tokenCache.get(id);
+    if (!list.length && had && had.list.length) throw new Error('an empty list, where there was one');
+    tokenCache.set(id, { at: Date.now(), from: Date.now(), list, mark });
     return list;
   }
 
@@ -1977,7 +2266,8 @@ function createApp(opts = {}) {
   });
 
   // "Can it be sold again?": a simulated purchase and sale, and GoPlus's database (lib/trap.js)
-  const trap = opts.trap || require('./lib/trap').makeTrap();
+  const trap =
+    opts.trap || require('./lib/trap').makeTrap({ own: (id, t) => (launch && launch.has(id, t) ? { rule: launch.rule(id, t) } : null) });
   app.get('/api/trade/trap', needUser, async (req, res) => {
     const id = Number(req.query.chain);
     const addr = String(req.query.address || '').trim();
@@ -2209,6 +2499,32 @@ function createApp(opts = {}) {
   });
 
   // Quotes are always FROM the user's own wallet TO the user's own wallet (on the destination network).
+  /** the dollars of a small token, by its own market now: the route service can be hours late about it, and would show a purchase of 25 dollars as 32. The coins and the dollars of a network keep its figures */
+  async function atMarket(q, want) {
+    try {
+      const e = { ...q.estimate };
+      const a = { ...q.action, fromToken: { ...q.action.fromToken }, toToken: { ...q.action.toToken } };
+      for (const [id, t, side, amount, k] of [
+        [want.fromChain, want.fromToken, a.fromToken, e.fromAmount, 'fromAmountUSD'],
+        [want.toChain, want.toToken, a.toToken, e.toAmount, 'toAmountUSD'],
+      ]) {
+        if (soundToken(id, t) || !Number.isInteger(side.decimals)) continue;
+        const p = await Promise.race([
+          spot.prices(id, [t]).catch(() => null),
+          new Promise((ok) => {
+            setTimeout(() => ok(null), 1500).unref();
+          }),
+        ]);
+        const v = p && p.get(spot.norm(id, t));
+        if (!(v > 0)) continue;
+        side.priceUSD = String(v);
+        e[k] = String((Number(amount) / 10 ** side.decimals) * v);
+      }
+      return { ...q, estimate: e, action: a };
+    } catch {
+      return q;
+    }
+  }
   app.get('/api/trade/quote', needUser, async (req, res) => {
     if (!tradeLimit.check(req.user.id)) return fail(res, 429, 'Too many quotes. Wait a minute.');
     tradeLimit.hit(req.user.id);
@@ -2235,7 +2551,19 @@ function createApp(opts = {}) {
       const c = chainFor(req.user, from);
       const ex = from === to && from !== 501 ? nets.exchanges(req.user, c) : null;
       if (!ex) return false;
-      const d = await Dex.quote(c, ex, { fromToken, toToken, amount, slippage, me: req.user.address });
+      // a token launched here, in its first minutes: the exchange refuses what is over the small part of one wallet, even to give a price. The person is told why
+      const room = launch && launch.rule(to, toToken) ? await launch.room(to, toToken, req.user.address) : null;
+      const less = () =>
+        Object.assign(
+          new Error(
+            `For its first minutes, a wallet that buys cannot hold more than ${Number(room.max / 10n ** 18n).toLocaleString('en-US')} of this token. Choose a smaller amount.`
+          ),
+          { user: true, status: 409 }
+        );
+      const d = await Dex.quote(c, ex, { fromToken, toToken, amount, slippage, me: req.user.address }).catch((e) => {
+        throw room && e.user ? less() : e;
+      });
+      if (room && room.has + BigInt(d.estimate.toAmount) > room.max) throw less();
       const usd = await coinUsd(c);
       const e = d.estimate;
       const nat = (a) => /^0x0{40}$/.test(a) || (c.nativeAlias && a.toLowerCase() === c.nativeAlias.toLowerCase());
@@ -2259,6 +2587,20 @@ function createApp(opts = {}) {
       return true;
     }
     const directFail = (e) => fail(res, e.user ? e.status : 502, e.user ? e.message : 'The network did not answer. Try again in a moment.');
+    // a token launched here: straight to its pool. The route service hears of it hours later, and would add its fee and ours to the 1% that each exchange already pays
+    const early = launch ? launch.rule(to, toToken) : null;
+    if (early && early.opens * 1000 > Date.now())
+      return fail(res, 409, 'This token is not open yet: nobody can buy it before the moment written on its page.');
+    if (from === to && launch && (launch.has(from, fromToken) || launch.has(to, toToken))) {
+      try {
+        if (await direct()) return;
+      } catch (e) {
+        if (e.user && e.status !== 404) {
+          directFail(e);
+          return;
+        }
+      }
+    }
     if (!usesLifi(from)) {
       try {
         if (!(await direct())) fail(res, 400, 'No exchange is known on this network.');
@@ -2295,7 +2637,7 @@ function createApp(opts = {}) {
         const has = g && (g.includedSteps || []).some((s) => /gas|refuel|fuel/i.test(String(s.tool)));
         const seen = has && !LIFI.vetQuote(g, want) ? readRoute(g) : { bad: 'no' };
         if (!seen.bad) {
-          rememberRoute(req.user.id, from, g);
+          rememberRoute(req.user.id, from, g, myFee, fromToken);
           return res.json({
             quote: { ...g, gasIncluded: gasPart, ...(seen.note ? { note: seen.note } : {}) },
             fortWalletFee: myFee,
@@ -2312,29 +2654,32 @@ function createApp(opts = {}) {
         if (quoteCache.size > 500) quoteCache.clear();
         quoteCache.set(ck, { at: Date.now(), q });
       }
-      const bad = LIFI.vetQuote(q, want);
-      if (bad) return fail(res, 502, bad);
-      let seen = readRoute(q);
+      const vet = (x) => {
+        const bad = LIFI.vetQuote(x, want);
+        return bad ? { bad } : readRoute(x);
+      };
+      let seen = vet(q);
       if (seen.bad && /^[A-Za-z0-9-]{2,40}$/.test(String(q.tool))) {
-        // some honest bridges pay through an intermediate contract we cannot verify: ask once for another one
+        // some honest bridges pay through an intermediate contract we cannot verify, and an exchange sometimes answers for another amount: ask once for another one
         console.warn(`route refused (${q.tool}, ${from} to ${to}): ${seen.bad}`);
         const p3 =
           from === to
             ? { ...params, denyExchanges: [params.denyExchanges, q.tool].filter(Boolean).join(',') }
             : { ...params, denyBridges: q.tool };
         const q3 = await lifiGet('/quote', p3, lifiCfg, 25000).catch(() => null);
-        if (q3 && !LIFI.vetQuote(q3, want)) {
-          const s3 = readRoute(q3);
+        if (q3) {
+          const s3 = vet(q3);
           if (!s3.bad) {
             q = q3;
             seen = s3;
+            quoteCache.set(ck, { at: Date.now(), q });
           }
         }
       }
       if (seen.bad) return fail(res, 502, seen.bad);
       if (seen.note) q = { ...q, note: seen.note };
-      rememberRoute(req.user.id, from, q);
-      res.json({ quote: q, fortWalletFee: myFee, holder: myHold });
+      rememberRoute(req.user.id, from, q, myFee, fromToken);
+      res.json({ quote: await atMarket(q, want), fortWalletFee: myFee, holder: myHold });
     } catch (e) {
       try {
         if (await direct()) return;
@@ -2413,6 +2758,7 @@ function createApp(opts = {}) {
     } catch (e) {
       console.error('record', e.message);
     }
+    moves.soon(Number(chainId), req.user);
     res.json({ ok: true });
   });
 
@@ -2501,6 +2847,96 @@ function createApp(opts = {}) {
       coinUsd,
       exchanges: (c) => (c.id === 501 ? null : nets.exchanges({ id: 0 }, c)),
     });
+  // for anyone, without an account: how easy a wallet is to hack (lib/score.js), and whether a token looks like a trap (lib/tokencheck.js)
+  const place = (req) => ip(req);
+  const Score = require('./lib/score');
+  const score =
+    opts.score ||
+    Score.makeScore({
+      chains: () => chains.filter((c) => !c.testnet),
+      call: RPC.call,
+      spot,
+      ours: (id, a) => String(xpay.chain.hub.at(id) || '').toLowerCase() === a,
+      nameOf: (id, a) =>
+        LIFI.contractsFor(id).has(a)
+          ? 'LI.FI (Fort Wallet swaps)'
+          : String(xpay.chain.at(id) || '').toLowerCase() === a
+            ? 'Payments by tweet (Fort Wallet)'
+            : null,
+    });
+  app.locals.score = score;
+  Score.mountScore(app, { fail, limiter: S.limiter, score, isSol: (a) => SOL.isAddress(a), place });
+  // and whether its public key can already be read on a network (lib/quantum.js)
+  const Quantum = require('./lib/quantum');
+  const quantum =
+    opts.quantum ||
+    Quantum.makeQuantum({
+      chains: () => chains.filter((c) => !c.testnet || c.id === 31337),
+      call: RPC.call,
+      btc: () => (btcApi ? { is: (a) => BTC.isAddress(a), type: BTC.addressType, seen: btcApi.seen } : null),
+      sol: () => (solana ? { is: (a) => SOL.isAddress(a), key: (a) => SOL.isWallet(a) } : null),
+    });
+  let signedHere = null; /* made at the first question: some tables come later */
+  Quantum.mountQuantum(app, {
+    fail,
+    limiter: S.limiter,
+    quantum,
+    place,
+    needAccount,
+    family: wallets.family,
+    view: wallets.view,
+    signed: (w, kind) => {
+      if (!signedHere) signedHere = Quantum.makeSigned(db, { sol: solana && solana.id, btc: bitcoin && bitcoin.id });
+      return signedHere(w, kind);
+    },
+  });
+  const xt = process.env.NODE_ENV === 'production' ? {} : process.env; // the stand-ins of the tests, never on the real site
+  const Tokens = require('./lib/tokencheck');
+  const tokens =
+    opts.tokens ||
+    Tokens.makeTokenCheck({
+      trap,
+      chains: () => chains.filter((c) => !c.testnet),
+      solana,
+      anyNet,
+      call: RPC.call,
+      dsChain: require('./lib/logos').DS_CHAIN,
+      coinUsd,
+      exchanges: (c) => (c.id === 501 ? null : nets.exchanges({ id: 0 }, c)),
+    });
+  // the full look at a token: market, holders, contract, a mark and its reasons (lib/analysis.js). For the page /check and for the answers on X
+  const analysis =
+    opts.analysis ||
+    require('./lib/analysis').makeAnalysis({
+      tokens,
+      trap,
+      nets: anyNet,
+      idOf: require('./lib/logos').DS_CHAIN,
+      ours: () => Coin.live(),
+      vetted: async (id, a) => {
+        const t = (await tokenList(id)).find((x) => (id === 501 ? x.address === a : x.address.toLowerCase() === a.toLowerCase()));
+        return !!t && t.verificationStatus === 'verified' && !t.ours;
+      },
+      stock: async (x) => {
+        if (!stocks.enabled) return null;
+        await stocks.registry();
+        const t = /^0x/i.test(x) ? stocks.find(stockChain, x) : stocks.list().find((y) => y.symbol === x);
+        return t ? { address: t.address, name: t.company } : null;
+      },
+      locked: async (id, a) => (locks && id !== 501 ? locks.summary(id, a) : null),
+      born: async (id, a) => (launch && id !== 501 ? launch.known(id, a) : null),
+      lockers: (id) => (locks && locks.at(id) ? [locks.at(id)] : []),
+    });
+  app.locals.analysis = analysis;
+  app.locals.tokens = tokens;
+  Tokens.mountTokenCheck(app, {
+    fail,
+    limiter: S.limiter,
+    tokens,
+    analysis,
+    place,
+    locked: async (id, a) => (locks && id !== 501 ? locks.summary(id, a) : null),
+  });
   app.get('/api/discover', needUser, async (req, res) => {
     const id = Number(req.query.chain);
     if (!canTrade(req.user, id)) return fail(res, 400, 'This network is not available for trading.');
@@ -2542,11 +2978,12 @@ function createApp(opts = {}) {
     res.json({ ok: true });
   });
 
-  require('./lib/chat').mountChat(app, { db, needUser: needAccount, fail, limiter: S.limiter });
   // token and network logos (local icons, Trust Wallet for verified tokens, plain discs for the rest): lib/logos.js
   const dbPath = opts.dbFile || path.join(__dirname, 'data', 'fortwallet.db');
-  require('./lib/logos').mountLogos(app, {
+  const logos = require('./lib/logos').mountLogos(app, {
+    ...(opts.logoFetch ? {} : { budgetPerHour: 3000 }),
     chains: [...chains, ...nets.catalog.values()],
+    own: (id, a) => (launch ? launch.picture(id, a) : null),
     solana,
     bitcoin,
     tokenList,
@@ -2574,8 +3011,10 @@ function createApp(opts = {}) {
     dbFile: opts.dbFile || path.join(__dirname, 'data', 'fortwallet.db'),
   });
   // payments by post (X): off until the owner's X keys are in .env
-  const xt = process.env.NODE_ENV === 'production' ? {} : process.env; // the stand-ins of the tests, never on the real site
+  let talk = null;
   const xpay = require('./lib/xpay').mountX(app, {
+    used: doors.used,
+    may: doors.may,
     db,
     needUser,
     fail,
@@ -2590,6 +3029,10 @@ function createApp(opts = {}) {
     alerts,
     log,
     isAdmin: admin.isAdmin,
+    tokens,
+    analysis,
+    talk: () => talk,
+    place,
     moved: (u, id, t) => {
       if (t.value > 0n) q.insertTx.run(u.id, id, t.hash, xpay.chain.at(id), null, String(t.value), 'contract', Date.now());
       forgetHoldings(u);
@@ -2631,8 +3074,14 @@ function createApp(opts = {}) {
     return t ? { symbol: t.symbol, decimals: t.decimals } : null;
   };
   const priceNow = async (c, token) => {
-    if (token === 'native') return coinUsd(c);
-    if (stocks.enabled && c.id === stockChain) {
+    if (token === 'native')
+      return xt.HISTORY_TEST_COIN_USD
+        ? Number(xt.HISTORY_TEST_COIN_USD)
+        : (await coinUsd(c)) || (xt.XPAY_TEST_COIN_USD ? null : dollarsOf(c));
+    /* when CoinGecko is silent, Coinbase: an operation without a value would not count for the reward of the day */ if (
+      stocks.enabled &&
+      c.id === stockChain
+    ) {
       const p = (await stocks.prices()).byAddr.get(token);
       if (p) return p.usd;
     }
@@ -2697,6 +3146,7 @@ function createApp(opts = {}) {
         tweetPlace(m.chainId, m.who) ||
         byTweet.get(m.hash) ||
         pockets.taken(u.id, m.hash) ||
+        agents.known(u.id, m.hash) ||
         crossing.get(u.id, m.chainId, Date.now() - 3 * 3600_000) ||
         quietOnes.many.get(who, Date.now() - DAY).n >= 25
       )
@@ -2742,6 +3192,8 @@ function createApp(opts = {}) {
         ...pockets.places(u.id),
       ])
         out.set(a.toLowerCase(), 'Shared pocket');
+      for (const a of [...pacts.on().map((id) => pacts.at(id).toLowerCase()), ...pacts.places(u.id)]) out.set(a, 'Pact');
+      for (const a of agents.places(u.id)) out.set(a, 'Agent');
       for (const c of chains) {
         for (const a of [xpay.chain.at(c.id), xpay.chain.hub.at(c.id)]) if (a) out.set(a.toLowerCase(), 'Payments by tweet');
         for (const a of LIFI.contractsFor(c.id) || []) out.set(String(a).toLowerCase(), 'Exchange (LI.FI)');
@@ -2810,6 +3262,46 @@ function createApp(opts = {}) {
             .map((p) => p.catch(() => null))
         )
       ).filter(Boolean),
+  });
+  // "Clean up": the SOL that sleeps in token accounts, wrapped coins, small leftovers (lib/cleanup.js). It only reads: the browser writes and signs
+  const Cleanup = require('./lib/cleanup');
+  const cleanTool = solana
+    ? Cleanup.makeCleanup({
+        solana,
+        call: RPC.call,
+        spot,
+        listOf: () => tokenList(solana.id),
+        coinUsd: () => coinUsd(solana),
+        ...(opts.cleanup || {}),
+      })
+    : null;
+  const leftovers = Cleanup.makeLeftovers({
+    call: RPC.call,
+    rowOf: (c, a, u) => holdingsRow(c, a, u.id, false),
+    listOf: tokenList,
+    coinUsd,
+    sells: () => tradeOn,
+    ours: (id, a) => Coin.isOurs(id, a),
+    trapOf: async (c, t) =>
+      trap.check({ chain: c, exchanges: nets.exchanges({ id: 0 }, c), token: t.toLowerCase(), coinUsd: await coinUsd(c), trusted: false }),
+    ...(opts.leftovers || {}),
+  });
+  app.locals.cleanup = Cleanup.mountCleanup(app, {
+    db,
+    fail,
+    needUser,
+    limiter: S.limiter,
+    place,
+    solana,
+    clean: cleanTool,
+    leftovers,
+    isSol: (a) => SOL.isAddress(a),
+    isBtc: (a) => BTC.isAddress(a),
+    family: wallets.family,
+    view: wallets.view,
+    tell: (...a) => alerts.tell(...a),
+    noTimers: opts.noTimers,
+    chainsOf: (u) => [...chains, ...nets.added(u)].filter((c) => !c.testnet && !c.custom && usesLifi(c.id)),
   });
   // asking for money: a link that anyone can pay (lib/asks.js)
   const handleOfUser = db.prepare('SELECT handle FROM x_links WHERE user_id = ?');
@@ -2889,7 +3381,27 @@ function createApp(opts = {}) {
           ),
         })
       : async () => null;
-  const dollarsOf = xt.XPAY_TEST_COIN_USD ? async () => Number(xt.XPAY_TEST_COIN_USD) : coinUsd;
+  const second = require('./lib/market/coins').makeCoins({});
+  const dollarsOf = xt.XPAY_TEST_COIN_USD
+    ? async () => Number(xt.XPAY_TEST_COIN_USD)
+    : async (c, maxAge) =>
+        (await coinUsd(c, maxAge)) ||
+        (opts.noTimers || !c || !/^(ETH|BNB|POL|SOL|BTC)$/.test(c.symbol)
+          ? null
+          : await second(c.symbol).then(
+              (f) => f(Date.now()) || null,
+              () => null
+            ));
+  /* CoinGecko, then Coinbase when it is silent: a price that is asked cannot wait for one source */ const anycoin =
+    require('./lib/anycoin').makeAnycoin({
+      locks: { thing: (id, a) => (locks ? locks.thing(id, a) : null) },
+      chainById: (id) => chainById.get(Number(id)),
+      solana,
+      sol: xpay.sol,
+      coinUsd: dollarsOf,
+      heads: (id, l) => (app.locals.market ? app.locals.market.feeds.heads(id, l) : Promise.resolve(new Map())),
+      ...(opts.anycoin || {}),
+    });
   const pocketsSol =
     opts.pocketsSol === undefined
       ? require('./lib/pocketsol').makePocketsSol({
@@ -2898,10 +3410,14 @@ function createApp(opts = {}) {
           payTo: process.env.POCKETS_PAY_TO_SOLANA,
           sol: xpay.sol,
           coinUsd: dollarsOf,
+          anycoin,
         })
       : opts.pocketsSol &&
-        require('./lib/pocketsol').makePocketsSol({ net: solana, sol: xpay.sol, coinUsd: dollarsOf, ...opts.pocketsSol });
+        require('./lib/pocketsol').makePocketsSol({ net: solana, sol: xpay.sol, coinUsd: dollarsOf, anycoin, ...opts.pocketsSol });
   const pockets = require('./lib/pockets').mountPockets(app, {
+    anycoin,
+    used: doors.used,
+    counter: () => counter,
     solana: pocketsSol,
     fort: fortNow,
     ours: () => Coin.live(),
@@ -2924,6 +3440,809 @@ function createApp(opts = {}) {
     ...(opts.pockets || {}),
   });
   app.locals.pockets = pockets;
+  // pacts: money in a contract that lets it go under conditions (lib/pacts.js). For everyone, as a test version. Off until PACTS is in .env
+  const pacts = require('./lib/pacts').mountPacts(app, {
+    used: doors.used,
+    counter: () => counter,
+    db,
+    needUser,
+    fail,
+    limiter: S.limiter,
+    RPC,
+    chain: xpay.chain,
+    chainById: (id) => chainById.get(Number(id)),
+    coinUsd: dollarsOf,
+    fares: pockets.fares,
+    facts,
+    ours: () => Coin.live(),
+    tell: (...a) => alerts.tell(...a),
+    log,
+    isAdmin: (u) => admin.isAdmin(u),
+    admins: adminIds,
+    ip,
+    noTimers: opts.noTimers,
+    ...(opts.pacts || {}),
+  });
+  app.locals.pacts = pacts;
+  /* the prices of a few tokens */ const pricesOf = async (id, l) => {
+    const m = await spot.prices(id, l);
+    const o = Coin.live();
+    const k = o && o.chainId === id ? o.address.toLowerCase() : null;
+    if (k && l.some((x) => String(x).toLowerCase() === k) && !(m.get(k) > 0)) {
+      const f = await fortNow().catch(() => null);
+      if (f && f.usd > 0) m.set(k, f.usd);
+    }
+    /* our own token, that the public lists do not know yet */ return m;
+  };
+  // agents: programs that pay in somebody's name, each one from a pocket of its own (lib/agents). For everyone, as a test version. Off until AGENTS is in .env
+  const agents = require('./lib/agents').mountAgents(app, {
+    houseKey: xpay.keyFor('house agent v1'),
+    counter: () => counter,
+    used: doors.used,
+    moneyOn: pockets.fares.moneyOn,
+    prices: pricesOf,
+    payee: gasless.payee,
+    names: pockets.base.names,
+    ours: () => Coin.live(),
+    db,
+    needUser,
+    fail,
+    limiter: S.limiter,
+    RPC,
+    chain: xpay.chain,
+    chainById: (id) => chainById.get(Number(id)),
+    coinUsd: dollarsOf,
+    tell: (...a) => alerts.tell(...a),
+    log,
+    isAdmin: (u) => admin.isAdmin(u),
+    noTimers: opts.noTimers,
+    ...(opts.agents || {}),
+  });
+  app.locals.agents = agents;
+  // token locker: tokens that a contract keeps until a date, with a public page that proves it (lib/locks.js). Off until LOCKS is in .env
+  locks = require('./lib/locks').mountLocks(app, {
+    used: doors.used,
+    counter: () => counter,
+    db,
+    needUser,
+    fail,
+    limiter: S.limiter,
+    RPC,
+    chainById: (id) => chainById.get(Number(id)),
+    coinUsd: dollarsOf,
+    holder: () => holdNow(),
+    facts,
+    prices: pricesOf,
+    look: (a) => tokens.check(a),
+    holdings: (c, a, u) => holdingsRow(c, a, u, false),
+    ours: () => Coin.live(),
+    tell: (...a) => alerts.tell(...a),
+    isAdmin: (u) => admin.isAdmin(u),
+    place,
+    noTimers: opts.noTimers,
+    ...(opts.locks || {}),
+  });
+  app.locals.locks = locks;
+  // our swap fees, shared with those who bring people (lib/rewards.js). Off until REWARDS is in .env
+  const rewards = Rewards.mountRewards(app, {
+    db,
+    needAccount,
+    RPC,
+    env: rewardsEnv,
+    chainById: (id) => chainById.get(Number(id)),
+    dollarOf: (id) =>
+      id === 31337 && xt.GASLESS_TEST_TOKENS
+        ? JSON.parse(xt.GASLESS_TEST_TOKENS)[id]
+        : (CORE_TOKENS[id] || []).find((t) => t.symbol === 'USDG') || null,
+    referrals,
+    confirmed: swapConfirmed,
+    tell: (...a) => alerts.tell(...a),
+    admins: adminIds,
+    noTimers: opts.noTimers,
+    holderRule: () => (Coin.live() ? { chainId: Coin.live().chainId, address: Coin.live().address, name: `$${Coin.live().symbol}` } : null),
+    makeLevel: (rule) => holderOf(rule, chainById.get(rule.chainId) || nets.catalog.get(rule.chainId)),
+    ...(opts.rewards || {}),
+  });
+  app.locals.rewards = rewards;
+  // the operator's own page is not published (lib/operator.js): here, nobody is the operator
+  const needAdmin = (req, res, next) => {
+    if (!admin.isAdmin(req.account)) return fail(res, 404, 'Not found.');
+    req.user = req.account;
+    return next();
+  };
+  // people who follow each other (lib/people.js), and the performance of the wallets they share (lib/perf.js). It reads the networks as the wallet page does; prices come from where the rest of the site takes them
+  const Perf = require('./lib/perf');
+  const CORE4 = require('./lib/moves').CORE;
+  const units = (a) => Number(a.balance) / 10 ** a.decimals;
+  const keyOf = (c, a) => (a.token ? (c.id === 501 ? a.token : a.token.toLowerCase()) : 'native');
+  const held4 = (c, r, only) => {
+    if (!r || r.error || r.partial || r.stale) throw new Error('not read');
+    return Object.fromEntries(
+      r.assets
+        .filter((a) => a.balance !== null && (!a.token || (a.balance !== '0' && (only ? only.has(keyOf(c, a)) : a.known || a.price))))
+        .slice(0, 200)
+        .map((a) => [keyOf(c, a), [units(a), a.decimals]])
+    );
+  };
+  const pricesFor = async (c, tokens) => {
+    const out = new Map();
+    const ask = [];
+    const core = new Map((CORE4[c.id] || []).map((t) => [t.address.toLowerCase(), t]));
+    const own = new Set(
+      (c.tokens || []).filter((t) => /^(USDC|USDT|USDG)$/.test(t.symbol)).map((t) => String(t.address || t.mint).toLowerCase())
+    );
+    const coin = (s) => (s === 'BTC' ? bitcoin : chainById.get({ ETH: 1, BNB: 56, POL: 137 }[s])) || null;
+    for (const t of tokens) {
+      const k = core.get(t.toLowerCase());
+      if (t === 'native') {
+        const v = (await spot.prices(c.id, ['native'])).get('native') || (await coinUsd(c));
+        if (!(v > 0)) throw new Error('no price for the coin');
+        out.set(t, { usd: v, sure: true });
+      } else if ((k && k.usd) || own.has(t.toLowerCase())) out.set(t, { usd: 1, sure: true });
+      else if (k && k.like && coin(k.like)) {
+        const v = await coinUsd(coin(k.like));
+        if (!(v > 0)) throw new Error('no price for the coin');
+        out.set(t, { usd: v, sure: true });
+      } else ask.push(t);
+    }
+    if (!ask.length) return out;
+    if (stocks.enabled && c.id === stockChain) {
+      await stocks.registry();
+      const px = (await stocks.prices()).byAddr;
+      for (const t of [...ask])
+        if (stocks.find(c.id, t)) {
+          const v = px.get(t);
+          if (!v) throw new Error('no price for the stock');
+          out.set(t, { usd: v.usd, sure: true });
+          ask.splice(ask.indexOf(t), 1);
+        }
+    }
+    if (!ask.length) return out;
+    const list = new Map((await tokenList(c.id)).map((t) => [c.id === 501 ? t.address : t.address.toLowerCase(), t]));
+    const pools = await spot.pools(c.id, ask);
+    for (const t of ask) {
+      const l = list.get(t);
+      const p = pools.get(t);
+      if (l && l.verificationStatus === 'verified' && !l.ours) {
+        const v = (p && p.liq >= Perf.DEEP ? p.usd : l.priceUSD) || (p && p.usd);
+        if (v > 0) out.set(t, { usd: v, sure: true });
+      } else if (p) out.set(t, p);
+    }
+    return out; // our own token gets no favour: the depth of its pool speaks, as for any other
+  };
+  // what any wallet gained on the tokens it bought, and its best buys (lib/track.js): off without ALCHEMY_KEY. It only reads
+  const track = require('./lib/track').mountTrack(app, {
+    fetchImpl: Alchemy.door,
+    doors: () => doors,
+    db,
+    needAccount,
+    fail,
+    limiter: S.limiter,
+    place,
+    chainById: (id) => chainById.get(Number(id)) || null,
+    solana,
+    core: CORE4,
+    prices: xt.TRACK_TEST_API
+      ? async (c, l) => new Map(Object.entries(await (await fetch(`${xt.TRACK_TEST_API}/prices`)).json()).filter(([k]) => l.includes(k)))
+      : pricesFor,
+    coinUsd,
+    facts,
+    isSol: (a) => SOL.isAddress(a),
+    ...(xt.TRACK_TEST_API ? { base: xt.TRACK_TEST_API, rpc: (n) => `${xt.TRACK_TEST_API}/rpc/${n}`, hoursBase: xt.TRACK_TEST_API } : {}),
+    solCall: (key) => (m, p) =>
+      RPC.call({ rpc: xt.TRACK_TEST_API ? `${xt.TRACK_TEST_API}/solana` : `https://solana-mainnet.g.alchemy.com/v2/${key}` }, m, p, 20_000),
+    ...(opts.track || {}),
+  });
+  app.locals.track = track;
+  // crypto news, live: the public pages of official Telegram channels, crypto only, 72 hours (lib/news.js). NEWS=0 switches it off
+  const news = require('./lib/news').mountNews(app, {
+    db,
+    fail,
+    limiter: S.limiter,
+    place,
+    noTimers: opts.noTimers,
+    prices: async () => {
+      await getPrices();
+      return [
+        ['BTC', bitcoin && bitcoin.priceId],
+        ['ETH', 'ethereum'],
+        ['SOL', solana && solana.priceId],
+        ['BNB', 'binancecoin'],
+      ]
+        .filter(([, id]) => id && prices.data[id] > 0 && Number.isFinite(prices.change[id]))
+        .map(([symbol, id]) => ({ symbol, usd: prices.data[id], change: Math.round(prices.change[id] * 10) / 10 }));
+    },
+    ...(xt.NEWS_TEST_BASE ? { base: xt.NEWS_TEST_BASE, every: 400 } : {}),
+    ...(opts.news || {}),
+  });
+  app.locals.news = news;
+  // the assistant of the public pages (lib/assist.js): it knows what these pages say, and nothing else. Without ANTHROPIC_API_KEY, the FAQ answers. ASSIST=0 switches it off
+  const assist =
+    process.env.ASSIST === '0'
+      ? null
+      : require('./lib/assist').mountAssist(app, {
+          db,
+          fail,
+          limiter: S.limiter,
+          place,
+          langOf: (req) => I18N.langOf(req),
+          render: (name, lang) => I18N.page(V.render(name, { lang }), lang),
+          facts: V.facts,
+          places: V.where,
+          ...(xt.ASSIST_TEST_BASE ? { base: xt.ASSIST_TEST_BASE } : {}),
+          ...(opts.assist || {}),
+        });
+  app.locals.assist = assist;
+  // open questions to our account on X: Claude sorts them, our program answers (lib/xpay/talk.js)
+  talk =
+    opts.talk !== undefined
+      ? opts.talk
+      : process.env.X_TALK === '0'
+        ? null
+        : require('./lib/xpay/talk').makeTalk({
+            key: String(process.env.ANTHROPIC_API_KEY || '').trim(),
+            ai: process.env.X_AI_WRITES === '1',
+            dayUsd: Number(process.env.X_TALK_DAY_USD) >= 0 && process.env.X_TALK_DAY_USD ? Number(process.env.X_TALK_DAY_USD) : 0.5,
+            analysis,
+            faq: () => (assist ? assist.faq('en') : []),
+            news: () => (news && news.on ? news : null),
+            ...(xt.ASSIST_TEST_BASE ? { base: xt.ASSIST_TEST_BASE } : {}),
+          });
+  app.locals.talk = talk;
+  const perf = Perf.makePerf({
+    db,
+    nets: (u) => [
+      ...(u.address ? [...chains.filter((c) => !c.testnet), ...nets.added(u).filter((c) => !c.custom)] : []),
+      ...(solana && u.sol_address ? [solana] : []),
+      ...(bitcoin && u.btc_address ? [bitcoin] : []),
+    ],
+    prices: pricesFor,
+    full: async (c, u) =>
+      held4(
+        c,
+        c.id === 501
+          ? await holdingsRow(c, u.sol_address, u.id, true, true)
+          : bitcoin && c.id === bitcoin.id
+            ? await btcRow(u.btc_address, true)
+            : await holdingsRow(c, u.address, u.id, false, true)
+      ),
+    light: async (c, u, l) =>
+      held4(
+        c,
+        c.id === 501
+          ? await Holdings.sol(c, u.sol_address, { call: RPC.call })
+          : bitcoin && c.id === bitcoin.id
+            ? await btcRow(u.btc_address, true)
+            : await Holdings.evm(c, u.address, { call: RPC.call, extra: l.map((t) => ({ ...t, symbol: '?' })) }),
+        new Set(l.map((t) => t.address))
+      ),
+    ...(opts.perf || {}),
+  });
+  app.locals.perf = perf;
+  const people = require('./lib/people').mountPeople(app, {
+    badgeOf: (id) => season.level(id),
+    db,
+    needUser: needAccount,
+    isAdmin: (a) => admin.isAdmin(a),
+    fail,
+    limiter: S.limiter,
+    perf,
+    log,
+    tell: (...a) => alerts.tell(...a),
+    admins: adminIds,
+    trade: () => tradeOn,
+    noTimers: opts.noTimers,
+    chainName: (id) => (anyNet(id) || {}).name || 'its network',
+    quality: async (id, t) => {
+      const c = [solana, bitcoin].find((x) => x && x.id === id) || anyNet(id);
+      return c ? (await (opts.perf && opts.perf.prices ? opts.perf.prices : pricesFor)(c, [t])).get(t) || null : null;
+    },
+    ...(opts.people || {}),
+  });
+  app.locals.people = people;
+  // the trading pages: charts, lists, the exchanges of the people who show theirs (lib/market)
+  let hunt = null;
+  let thanks = null; // the chests, and the community sale (below)
+  const market =
+    process.env.MARKET === '0'
+      ? null
+      : require('./lib/market').mountMarket(app, {
+          fetchImpl: Alchemy.door,
+          db,
+          needAccount,
+          fail,
+          limiter: S.limiter,
+          place,
+          chainById: (id) =>
+            Number(id) === 501
+              ? solana
+              : chainById.get(Number(id)) && !chainById.get(Number(id)).testnet
+                ? chainById.get(Number(id))
+                : null,
+          call: RPC.call,
+          perf,
+          people,
+          stable: (id, a) =>
+            !!(require('./lib/moves').CORE[id] || []).find((t) => t.usd && String(t.address).toLowerCase() === String(a).toLowerCase()),
+          ours: () => Coin.live(),
+          launch: () => launch,
+          hint: logos.hint,
+          key: String(process.env.GMGN_API_KEY || '').trim(),
+          tradeOn: () => tradeOn,
+          position: async (user, id, token) => {
+            const r = await pnl.report(user);
+            return r.rows.find((x) => x.chainId === id && (id === 501 ? x.token === token : x.token.toLowerCase() === token)) || null;
+          },
+          owners: async (id, a, pairs) => {
+            const A = require('./lib/analysis');
+            const g = (await trap.goplus(id, [a]))[a];
+            const o = { pairs, lockers: locks && locks.at && locks.at(id) ? [locks.at(id)] : [], solana: id === 501 };
+            const x = A.holders(g, o);
+            return x ? { ...A.people(g, o), list: x.list } : null;
+          },
+          story: ((k) => ({
+            goplus: (id, l) => trap.goplus(id, l),
+            lockers: (id) => [locks && locks.at && locks.at(id)].filter(Boolean),
+            places: (id) => [hunt, thanks].filter((x) => x && x.chainId === id).flatMap((x) => x.places()),
+            coinUsd,
+            key: k,
+            rpc: (id) => require('./lib/track').nodeOf(id, k),
+            solana,
+            solTx: RPC.solTx,
+            log: (...a) => {
+              if (process.env.MARKET_LOG === '1') console.log('story', ...a);
+            },
+          }))(String(process.env.ALCHEMY_KEY || '').trim()),
+          noTimers: opts.noTimers,
+          ...(opts.market || {}),
+        });
+  app.locals.market = market;
+  // the token bots: they read the market of Fort Trade, and play with pretend money (lib/tradebots). TOKEN_BOTS=0 switches them off
+  // with real money (lib/tradebots/real.js): TOKEN_BOTS_REAL={"8453":"0x..."} names the contract of each network, and the secret of the small wallets of the bots is in a file beside the database. TOKEN_BOTS_PRICE_USD: the price of one bot
+  const botUsd =
+    process.env.TOKEN_BOTS_PRICE_USD !== undefined &&
+    process.env.TOKEN_BOTS_PRICE_USD !== '' &&
+    Number(process.env.TOKEN_BOTS_PRICE_USD) >= 0
+      ? Number(process.env.TOKEN_BOTS_PRICE_USD)
+      : 4;
+  const makeBotsReal = () =>
+    require('./lib/tradebots/real').makeReal({
+      db,
+      call: RPC.call,
+      send: RPC.send,
+      chainById: (id) => chainById.get(Number(id)) || null,
+      coinUsd: dollarsOf,
+      feeds: market.feeds,
+      keyOf: market.keyOf,
+      keyFile: dbPath === ':memory:' ? null : path.join(path.dirname(dbPath), 'bots-key'),
+      log: (...a) => {
+        if (process.env.MARKET_LOG === '1') console.log('bots', ...a);
+      },
+      ...(opts.botsReal || {}),
+    });
+  const tradebots = market
+    ? require('./lib/tradebots').mountTradebots(app, {
+        db,
+        needUser,
+        fail,
+        limiter: S.limiter,
+        place,
+        feeds: market.feeds,
+        analysis,
+        keyOf: market.keyOf,
+        pulse: require('./lib/tradebots/pulse').makePulse({
+          call: RPC.call,
+          chainById: (id) => chainById.get(Number(id)) || null,
+          coinUsd: dollarsOf,
+          stable: (id, a) => !!(require('./lib/moves').CORE[id] || []).find((t) => t.usd && String(t.address).toLowerCase() === a),
+        }),
+        log: (...a) => {
+          if (process.env.MARKET_LOG === '1') console.log('bots', ...a);
+        },
+        netUsd: async (id) => {
+          if (Number(id) === 501) return 0.02;
+          const c = chainById.get(Number(id));
+          if (!c) return null;
+          const [g, usd] = await Promise.all([RPC.call(c, 'eth_gasPrice', []), dollarsOf(c)]);
+          return usd > 0 ? (Number(BigInt(g)) / 1e18) * 190_000 * usd : null;
+        },
+        noTimers: opts.noTimers,
+        past: require('./lib/tradebots/past').makePast(),
+        counter: () => counter,
+        usdOf: botUsd,
+        isAdmin: (u) => admin.isAdmin(u),
+        needAdmin,
+        note: log,
+        real: makeBotsReal,
+        tell: (user, code, data, link) => alerts.tell(user, code, data, link),
+        ...(opts.tradebots || {}),
+      })
+    : null;
+  app.locals.tradebots = tradebots;
+  if (tradebots) {
+    V.bots(() => tradebots.about);
+    V.botsReal(() => tradebots.realOn());
+  }
+  // the launchpad: a token in one transaction, whose liquidity nobody can take out (lib/launch.js). Off until LAUNCH is in .env
+  launch = require('./lib/launch').mountLaunch(app, {
+    used: doors.used,
+    counter: () => counter,
+    db,
+    needUser,
+    needAdmin,
+    fail,
+    limiter: S.limiter,
+    RPC,
+    chainById: (id) => chainById.get(Number(id)),
+    coinUsd: dollarsOf,
+    holder: () => holdNow(),
+    locks,
+    market: () => market,
+    photoOf: (id) => people.photoOf(id),
+    nameOf: (id) => (people.isOpen(id) ? people.nameOf(id) : null),
+    ours: () => Coin.live(),
+    isAdmin: (u) => admin.isAdmin(u),
+    place,
+    tell: (...a) => alerts.tell(...a),
+    log,
+    site: () => opts.site || (canonical ? `https://${canonical}` : process.env.SITE_URL || 'https://www.fortwallet.app'),
+    noTimers: opts.noTimers,
+    ...(opts.launch || {}),
+  });
+  app.locals.launch = launch;
+  // Fort Sale: an address that gives tokens to whoever sends it coins (lib/sales.js). Off until SALES is in .env
+  const sales = require('./lib/sales').mountSales(app, {
+    used: doors.used,
+    counter: () => counter,
+    db,
+    needUser,
+    needAdmin,
+    fail,
+    limiter: S.limiter,
+    RPC,
+    chainById: (id) => chainById.get(Number(id)),
+    coinUsd: dollarsOf,
+    holder: () => holdNow(),
+    locks,
+    photoOf: (id) => people.photoOf(id),
+    nameOf: (id) => (people.isOpen(id) ? people.nameOf(id) : null),
+    isAdmin: (u) => admin.isAdmin(u),
+    place,
+    tell: (...a) => alerts.tell(...a),
+    log,
+    noTimers: opts.noTimers,
+    ...(opts.sales || {}),
+  });
+  app.locals.sales = sales;
+  // Fort Perps: perpetual contracts on Hyperliquid, by hand (signed in the browser, sent straight to Hyperliquid) or with an automatic bot (lib/perps). PERPS=0 switches it off
+  const perps = require('./lib/perps').mountPerps(app, {
+    db,
+    keyFile: dbPath === ':memory:' ? null : path.join(path.dirname(dbPath), 'perps-key'),
+    needUser,
+    needAdmin,
+    fail,
+    limiter: S.limiter,
+    place,
+    isAdmin: (u) => admin.isAdmin(u),
+    admins: adminIds,
+    tell: (...a) => alerts.tell(...a),
+    log,
+    doors: () => doors,
+    chainById: (id) => (Number(id) === 501 ? solana : chainById.get(Number(id)) || null),
+    coinUsd: dollarsOf,
+    payTo: locks.cost().to,
+    lifi:
+      tradeOn || opts.lifiGet
+        ? {
+            get: xt.PERPS_TEST_LIFI
+              ? async (p, q2) => {
+                  const r = await fetch(
+                    `${xt.PERPS_TEST_LIFI}${p}?${new URLSearchParams(Object.entries(q2).filter(([, v]) => v !== undefined))}`
+                  );
+                  const j = await r.json();
+                  if (!r.ok) throw Object.assign(new Error(j.message), { status: r.status });
+                  return j;
+                }
+              : lifiGet,
+            settings: lifiCfg,
+            feeOf: async (u) => (await feeOf(u)).fee,
+          }
+        : null,
+    noTimers: opts.noTimers,
+    ...(opts.perps || {}),
+  });
+  app.locals.perps = perps;
+  const claims = require('./lib/claims').mountClaims(app, {
+    db,
+    needUser,
+    fail,
+    limiter: S.limiter,
+    RPC,
+    chainById: (id) => chainById.get(Number(id)),
+    pockets,
+    solana: pocketsSol,
+    anycoin,
+    risks: (a) => locks.risks(a),
+    tell: (...a) => alerts.tell(...a),
+    log,
+    place,
+    used: doors.used,
+    counter: () => counter,
+    factories: require('./lib/pockets').factories,
+    isAdmin: (u) => admin.isAdmin(u),
+    admins: adminIds,
+    noTimers: opts.noTimers,
+    ...(opts.claims || {}),
+  });
+  app.locals.claims = claims;
+  // Fort Bet: free points on what a blockchain will say, read there (lib/bets.js). Off until BETS=1 is in .env
+  counter = require('./lib/counter').mountCounter(app, {
+    db,
+    needUser,
+    fail,
+    limiter: S.limiter,
+    RPC,
+    chainById: (id) => chainById.get(Number(id)) || null,
+    coinUsd: dollarsOf,
+    fortPrice: () => fortNow(),
+    ours: () => Coin.live(),
+    payTo: locks.cost().to,
+    canBuy: () => tradeOn,
+    elsewhere: (root, id, hash) => id === BNET && !!bets.paidBy && bets.paidBy(root, hash) /* not there when Fort Bet is closed */,
+    tries: doors.tickets,
+    ...(xt.COUNTER_TEST_NET ? { order: [Number(xt.COUNTER_TEST_NET)] } : {}),
+    noTimers: opts.noTimers,
+    things: async (what, root) => {
+      if (what === 'pass')
+        return doors.on()
+          ? {
+              usd: await doors.passUsd(),
+              name: `${doors.days} days of open doors`,
+              dollars: true /* in our token, one simply holds it */,
+              done: (t, consume) => {
+                if (consume()) doors.extend(t.user_id);
+              },
+            }
+          : null;
+      if (what === 'lock') return locks.on().length ? { usd: locks.cost().usd, name: 'One lock' } : null;
+      if (what === 'launch') return launch.on().length ? { usd: locks.cost().usd, name: 'One launch' } : null;
+      if (what === 'sale') return sales.on().length ? { usd: locks.cost().usd, name: 'One sale' } : null;
+      if (what === 'pocket') return pockets.on().length ? { usd: pockets.fares.usd, name: 'One pocket' } : null;
+      if (what === 'bot') return tradebots && tradebots.realOn() ? { usd: botUsd, name: 'One token bot' } : null;
+      if (what === 'pact') return pacts.on().length ? { usd: pockets.fares.usd, name: 'One pact' } : null;
+      if (what === 'agent') return agents.on().length ? { usd: agents.usd, name: 'One agent' } : null;
+      if (what === 'perpkey') return perps.thing(what, root);
+      if (what === 'question') return process.env.BETS === '1' ? { usd: bets.price, name: 'One question', burn: true } : null;
+      if (city && what.startsWith('city-')) return city.thing(what, root);
+      return null;
+    },
+    ...(opts.counter || {}),
+  });
+  app.locals.counter = counter;
+  // what people do with their wallet, counted once (lib/season.js): the badges, and what opens the reward of the day. The chests of Fort City and that reward are parcels of a contract (lib/hunt.js). Off until HUNT is in .env
+  const season = require('./lib/season').makeSeason({
+    db,
+    skip: () => [...(hunt ? hunt.places() : []), ...(thanks ? thanks.places() : [])],
+    onOp: (...a) => (hunt ? hunt.onOp(...a) : undefined),
+    onLevel: (root, level) => alerts.tell(root, 'badge_up', { level }, '/app/claim'),
+    ...(opts.season || {}),
+  });
+  app.locals.season = season;
+  hunt = require('./lib/hunt').mountHunt(app, {
+    db,
+    keyFile: dbPath === ':memory:' ? null : path.join(path.dirname(dbPath), 'hunt-key'),
+    needUser,
+    needAccount,
+    needAdmin,
+    fail,
+    limiter: S.limiter,
+    place,
+    RPC,
+    chainById: (id) => chainById.get(Number(id)) || null,
+    ours: () => Coin.live(),
+    season,
+    price: async () => {
+      const p = await fortNow();
+      return p && p.usd > 0 ? p.usd : null;
+    },
+    nameOf: (id) => (people.isOpen(id) ? people.nameOf(id) : null),
+    tell: (...a) => alerts.tell(...a),
+    log,
+    noTimers: opts.noTimers,
+    ...(opts.hunt || {}),
+  });
+  app.locals.hunt = hunt;
+  V.chests(() => (hunt.running() ? hunt.tally() : null));
+  if (!opts.noTimers)
+    setInterval(() => {
+      season.look().catch(() => {});
+    }, 30_000).unref();
+  // the community sale: our token at one fixed price for the people who have an account here (lib/thanks.js, evm/src/FortThanks.sol). Off until THANKS is in .env
+  thanks = require('./lib/thanks').mountThanks(app, {
+    db,
+    keyFile: dbPath === ':memory:' ? null : path.join(path.dirname(dbPath), 'hunt-key'),
+    needUser,
+    needAccount,
+    needAdmin,
+    fail,
+    limiter: S.limiter,
+    place,
+    RPC,
+    chainById: (id) => chainById.get(Number(id)) || null,
+    ours: () => Coin.live(),
+    season,
+    price: async () => {
+      const p = await fortNow();
+      return p && p.usd > 0 ? p.usd : null;
+    },
+    coinUsd: dollarsOf,
+    log,
+    noTimers: opts.noTimers,
+    ...(opts.thanks || {}),
+  });
+  app.locals.thanks = thanks;
+  V.sale(() => thanks.current());
+  // the chat of the town, the same room as the page /app/chat (lib/chat.js), the prices of the tokens that people name (lib/mentions.js) and the private messages of those who meet (lib/whispers.js)
+  let room = null;
+  let whispers = null;
+  let city = null;
+  const mentions =
+    opts.mentions ||
+    require('./lib/mentions').makeMentions({
+      feeds: () => (market ? market.feeds : null),
+      tape: async () => {
+        const m = perps && perps.hl ? await perps.hl.markets() : { list: [] };
+        return new Map(m.list.map((x) => [x.coin, { usd: x.mid, ch: x.prev > 0 ? Math.round((x.mid / x.prev - 1) * 1000) / 10 : null }]));
+      },
+      ours: () => Coin.live(),
+      keyOf: (id) => (market ? market.keyOf(id) : String(id)),
+      nameOf: (id) => (chainById.get(Number(id)) || (Number(id) === 501 ? { name: 'Solana' } : {})).name || '',
+    });
+  room = require('./lib/chat').mountChat(app, {
+    db,
+    needUser: needAccount,
+    fail,
+    limiter: S.limiter,
+    place,
+    mentions,
+    town: () => city,
+    badgeOf: (id) => season.level(id),
+  });
+  app.locals.room = room;
+  whispers = require('./lib/whispers').mountWhispers(app, {
+    db,
+    needUser: needAccount,
+    fail,
+    limiter: S.limiter,
+    chat: () => room,
+    town: () => city,
+    badgeOf: (id) => season.level(id),
+    tell: (...a) => alerts.tell(...a),
+  });
+  city =
+    process.env.WORLD === '0'
+      ? null
+      : require('./lib/city').mountCity(app, {
+          db,
+          needAccount,
+          fail,
+          limiter: S.limiter,
+          place,
+          counter: () => counter,
+          nameOf: (id) => room.nick(id) || (people.isOpen(id) ? people.nameOf(id) : null),
+          badgeOf: (id) => season.level(id),
+          hunt: () => hunt.said(),
+          talk: () => room.at(),
+          mail: (id) => whispers.waiting(id),
+        });
+  app.locals.city = city;
+  const world =
+    process.env.WORLD === '0'
+      ? null
+      : require('./lib/world').mountWorld(app, {
+          db,
+          fail,
+          limiter: S.limiter,
+          place,
+          market,
+          costs: () => ({
+            hold: doors.on() ? doors.hold : 0,
+            doors: doors.list(),
+            tries: doors.on() ? doors.free : 0,
+            usd: {
+              ...(locks.on().length ? { lock: locks.cost().usd } : {}),
+              ...(launch.on().length ? { launch: locks.cost().usd } : {}),
+              ...(sales.on().length ? { sale: locks.cost().usd } : {}),
+              ...(pockets.on().length ? { pocket: pockets.fares.usd } : {}),
+              ...(pacts.on().length ? { pact: pockets.fares.usd } : {}),
+              ...(process.env.BETS === '1' ? { bet: bets.price } : {}),
+            },
+          }),
+          chainById: (id) => (Number(id) === 501 ? solana : chainById.get(Number(id)) || null),
+          ours: () => Coin.live(),
+          prices: async () => {
+            const px = await getPrices();
+            return px && px.ethereum ? { s: 'ETH', usd: px.ethereum, ch: (prices.change || {}).ethereum ?? null } : null;
+          },
+        });
+  void world;
+  if (process.env.WORLD !== '0')
+    require('./lib/live').mountLive(app, {
+      db,
+      fail,
+      limiter: S.limiter,
+      place,
+      crowd: () => (market ? market.crowd : null),
+      keyOf: (id) => (market ? market.keyOf(id) : String(id)),
+      launch: () => (launch.on().length ? launch : null),
+      sales: () => (sales.on().length ? sales : null),
+      facts,
+      riders: () => (city ? city.riders() : 0),
+    }); // the map of the town: what happens there now
+  const BNET = Number(xt.BETS_TEST_NET) || 4663;
+  const bets = require('./lib/bets').mountBets(app, {
+    used: doors.used,
+    counter: () => counter,
+    db,
+    needUser,
+    needAdmin,
+    fail,
+    limiter: S.limiter,
+    log,
+    call: (id, m, p) => RPC.call(chainById.get(id), m, p, 12_000),
+    ask: (id, l) => locks.ask(id, l),
+    btc: btcApi,
+    ours: () => Coin.live(),
+    places: () => ({
+      ...(launch.on().includes(BNET) ? { launches: { id: BNET, at: launch.at(BNET) } } : {}),
+      ...(locks.at(BNET) ? { locks: { id: BNET, at: locks.at(BNET) } } : {}),
+    }),
+    fortPrice: () => fortNow(BNET),
+    coinUsd: () => dollarsOf(chainById.get(BNET)),
+    payTo: locks.cost().to,
+    usd: 4,
+    net: BNET,
+    nameOf: people.nameOf,
+    photoOf: people.photoOf,
+    idOf: people.idOf,
+    tell: (...a) => alerts.tell(...a),
+    tokenInfo:
+      market && chainById.get(BNET)
+        ? async (id, a) => {
+            const h = await market.feeds.head(id, a);
+            return h && h.usd > 0 && market.chain.covers(id) ? { symbol: h.symbol, usd: h.usd, liq: h.liq } : null;
+          }
+        : async () => null,
+    token:
+      market && chainById.get(BNET)
+        ? async (id, a, t) => {
+            const h = await market.feeds.head(id, a);
+            if (!h) return null;
+            const p = await market.chain.feed(id, a, h, t - 3_600_000, 40);
+            return { list: p.list, coin: p.money === 'coin' };
+          }
+        : null,
+    noTimers: opts.noTimers,
+    ...(opts.bets || {}),
+  });
+  app.locals.bets = bets;
+  const opps = require('./lib/opps').mountOpps(app, {
+    doors: () => doors,
+    fail,
+    limiter: S.limiter,
+    place,
+    ...(xt.OPPS_TEST_FILE
+      ? (() => {
+          const j = () => JSON.parse(require('node:fs').readFileSync(xt.OPPS_TEST_FILE, 'utf8'));
+          return {
+            spreads: { view: async () => ({ ...j().gaps, at: Date.now() }), state: () => [{ venue: 'HTX', ok: false }] },
+            lends: { view: async () => ({ ...j().dollars, at: Date.now() }) },
+          };
+        })()
+      : {}),
+    ...(opts.opps || {}),
+  });
+  app.locals.opps = opps;
   app.get('/api/history/tell', needAccount, (req, res) => res.json({ on: !quietOnes.is.get(req.user.id) }));
   app.post('/api/history/tell', needAccount, (req, res) => {
     quietOnes[(req.body || {}).on === true ? 'off' : 'on'].run(req.user.id);
@@ -2955,20 +4274,26 @@ function createApp(opts = {}) {
             ? null
             : 'swap';
   };
-  const page = (name) => (req, res) => {
-    if (name !== 'admin' && name !== 'notfound') visits.see(req); // only a number, and nothing about who came (lib/visits.js)
-    const lang = I18N.langOf(req);
-    if (!res.get('Cache-Control')) res.set({ 'Cache-Control': 'no-cache', Vary: 'Cookie' });
-    if (req.query.lang === lang && I18N.chosen(req) !== lang)
-      res.append('Set-Cookie', `fw_lang=${lang}; Path=/; Max-Age=31536000; SameSite=Lax${dev ? '' : '; Secure'}`);
-    // the page says which wallet it shows, and repeats it with each of its requests (public/js/common.js): it never mixes two of them. Only a reference: no name, no address
-    const why = unfit(name, req.wallet);
-    const html = I18N.page(V.render(name, { user: req.user, lang, why }), lang);
-    const ref = V.ACCOUNT.has(name) ? 'main' : req.wallet && wallets.refOf(req.wallet);
-    res
-      .set('Content-Language', I18N.HTML_LANG[lang])
-      .send(ref && res.get('Cache-Control') === 'no-store' ? html.replace('<html ', `<html data-wallet="${ref}" `) : html); // the pages of the account: the only ones that are never kept
-  };
+  const page =
+    (name, more = {}) =>
+    (req, res) => {
+      if (name !== 'admin' && name !== 'notfound') visits.see(req); // only a number, and nothing about who came (lib/visits.js)
+      const lang = I18N.langOf(req);
+      if (!res.get('Cache-Control')) res.set({ 'Cache-Control': 'no-cache', Vary: 'Cookie' });
+      if (req.query.lang === lang && I18N.chosen(req) !== lang)
+        res.append('Set-Cookie', `fw_lang=${lang}; Path=/; Max-Age=31536000; SameSite=Lax${dev ? '' : '; Secure'}`);
+      // the page says which wallet it shows, and repeats it with each of its requests (public/js/common.js): it never mixes two of them. Only a reference: no name, no address
+      const why = unfit(name, req.wallet);
+      const html = I18N.page(V.render(name, { user: req.user, lang, why, path: req.path, ...more }), lang);
+      const ref = V.ACCOUNT.has(name) ? 'main' : req.wallet && wallets.refOf(req.wallet);
+      res
+        .set('Content-Language', I18N.HTML_LANG[lang])
+        .send(ref && res.get('Cache-Control') === 'no-store' ? html.replace('<html ', `<html data-wallet="${ref}" `) : html); // the pages of the account: the only ones that are never kept
+    };
+  const own = (name, more) => (req, res) => {
+    if (req.user) res.set('Cache-Control', 'no-store');
+    return page(name, more)(req, res);
+  }; // a page that anyone can open, as its member sees it: with the wallet in use on top
   for (const [route, name] of [
     ['/', 'home'],
     ['/security', 'security'],
@@ -2978,20 +4303,32 @@ function createApp(opts = {}) {
     ['/privacy', 'privacy'],
   ])
     app.get(route, page(name));
-  app.get('/demo/', (req, res) => {
-    res.set(
-      'Content-Security-Policy',
-      CSP.replace("script-src 'self'", "script-src 'self' 'unsafe-inline'").replace(
-        "style-src 'self'",
-        "style-src 'self' 'unsafe-inline'"
-      ) + DEMO_SANDBOX
-    );
-    res.sendFile(path.join(__dirname, 'public', 'demo', 'index.html'));
-  });
+  app.get(['/demo', '/demo/'], (req, res) => res.redirect(process.env.WORLD !== '0' ? '/world' : '/')); // the first model of the site, older than the wallet itself: the town shows the real one, without an account
   // someone who opens a request and has to log in first comes back to it. Only the number of a request is accepted, never an address
   const askNext = (x) => {
-    const m = /^(pay|pocket)-([2-9A-HJ-NP-Za-km-z]{16})$/.exec(String(x || ''));
-    return m ? (m[1] === 'pay' ? `/app/send?ask=${m[2]}` : `/app/pockets?p=${m[2]}`) : null;
+    if (x === 'share' && thanks.running()) return '/app/claim#sale';
+    if (x === 'locks' && locks.on().length) return '/app/locks';
+    if (x === 'launch' && launch.on().length) return '/app/launch';
+    if (x === 'bots' && tradebots && tradebots.on) return '/app/bots';
+    if (agents.on().length) {
+      if (x === 'agents') return '/app/agents';
+      const g = /^agent-([2-9A-HJ-NP-Za-km-z]{16})$/.exec(String(x || ''));
+      if (g) return `/app/agents/connect?r=${g[1]}`;
+    }
+    if (sales.on().length) {
+      const s = /^sale(?:-(\d{1,12}))?$/.exec(String(x || ''));
+      if (s) return `/app/sale${s[1] ? `?n=${s[1]}` : ''}`;
+    }
+    if (x === 'bet' && bets.on()) return '/app/bet';
+    if (x === 'world' && process.env.WORLD !== '0') return '/app/world';
+    if (x === 'perps' && perps.on) return '/app/perps';
+    if (x === 'market' && market) return '/app/market';
+    const mk = market && /^market-([a-z0-9]{2,20})-([0-9A-Za-z]{32,44})$/.exec(String(x || ''));
+    const cl = claims.on().length && /^claim-([2-9A-HJ-NP-Za-km-z]{16})$/.exec(String(x || ''));
+    if (cl) return `/claim/${cl[1]}`;
+    if (mk) return market.which(mk[1], mk[2]) ? `/app/market/${mk[1]}/${mk[2]}` : null;
+    const m = /^(pay|pocket|pact)-([2-9A-HJ-NP-Za-km-z]{16})$/.exec(String(x || ''));
+    return m ? (m[1] === 'pay' ? `/app/send?ask=${m[2]}` : `/app/${m[1]}s?p=${m[2]}`) : null;
   };
   const guest = (name) => (req, res) =>
     req.user
@@ -2999,11 +4336,228 @@ function createApp(opts = {}) {
           req.query.next === 'connect' ? '/app/connect' : req.query.next === 'token' ? '/app/token' : askNext(req.query.next) || '/app'
         )
       : page(name)(req, res);
+  // the shared link of a mark carries the mark alone, never the address: its title and its picture say it (views/pages.js)
+  app.get('/score', (req, res) =>
+    page('score', { got: /^(100|[1-9]?\d)$/.test(String(req.query.got || '')) ? Number(req.query.got) : null })(req, res)
+  );
+  app.get('/check', page('check'));
+  app.get('/quantum', page('quantum'));
+  app.get('/news', (req, res, next) => (news.on ? page('newspage')(req, res) : next()));
+  app.get('/cleanup', (req, res, next) =>
+    solana
+      ? page('cleanupcheck', {
+          got: /^(?!0+(\.0+)?$)\d{1,6}(\.\d{1,4})?$/.test(String(req.query.got || '')) ? String(req.query.got) : null,
+        })(req, res)
+      : next()
+  ); // how much SOL sleeps behind an address, for anyone
+  // the token locker: its first page, the form for someone's usual wallet, the page of each lock and its picture, which the social networks ask for (lib/card.js)
+  // price gaps and dollar rates (lib/opps.js)
+  // Fort City, the wallet as a town in 3D: for anyone, and with one's own treasure for a member (views/world.js, lib/world.js)
+  if (process.env.WORLD !== '0') {
+    app.get('/world', (req, res) =>
+      req.user
+        ? res.redirect(`/app/world${/^[a-z]{2,8}$/.test(String(req.query.go || '')) ? `?go=${req.query.go}` : ''}`)
+        : page('world')(req, res)
+    );
+    app.get('/app/world', (req, res) => (req.user ? own('world')(req, res) : res.redirect('/world')));
+  }
+  app.get('/opportunities', (req, res, next) =>
+    opps.on ? (req.user ? res.redirect('/app/opportunities') : page('opps')(req, res)) : next()
+  );
+  app.get('/app/opportunities', (req, res, next) =>
+    opps.on ? (req.user ? own('opps')(req, res) : res.redirect('/opportunities')) : next()
+  );
+  // Fort Perps: these pages alone speak to Hyperliquid themselves, prices and orders, and show its pictures of the coins
+  const perpsPage = (req, res, next) => {
+    if (!perps.on) return next('route');
+    res.set(
+      'Content-Security-Policy',
+      CSP.replace("connect-src 'self'", `connect-src 'self' ${perps.url} ${perps.url.replace(/^http/, 'ws')}`).replace(
+        "img-src 'self' data:",
+        "img-src 'self' data: https://app.hyperliquid.xyz"
+      )
+    );
+    return next();
+  };
+  app.get('/perps', perpsPage, (req, res) => (req.user ? res.redirect('/app/perps') : page('perps')(req, res)));
+  app.get('/app/perps', perpsPage, (req, res) => (req.user ? member('perpsdesk')(req, res) : res.redirect('/perps')));
+  app.get('/app/perps/bots', perpsPage, (req, res) => (req.user ? member('perpsbots')(req, res) : res.redirect('/perps')));
+  // Fort Bet: for anyone, and with one's points for a member (lib/bets.js)
+  app.get('/bet', (req, res, next) => (bets.on() ? (req.user ? res.redirect('/app/bet') : page('bets')(req, res)) : next()));
+  app.get('/app/bet', (req, res, next) => (bets.on() ? (req.user ? own('bets')(req, res) : res.redirect('/bet')) : next()));
+  app.get(['/bet/:id', '/app/bet/:id'], (req, res, next) => {
+    const got = bets.on() && bets.find(req.params.id);
+    if (!got) return next();
+    const at = `${req.user ? '/app' : ''}/bet/${got.id}`;
+    if (req.path !== at) return res.redirect(at);
+    return own('bets', { got })(req, res);
+  });
+  app.get('/launch', (req, res, next) => (launch.on().length ? page('launches')(req, res) : next())); // the tokens launched here, for anyone
+  // a token that opens at one price: the page where people put coins in, for anyone and for a member (views/fair.js, lib/fair.js)
+  app.get(['/launch/:net/:token', '/app/launch/:net/:token'], (req, res, next) => {
+    const got = launch.opening(req.params.net, req.params.token);
+    if (!got) return next();
+    const at = `${req.user ? '/app' : ''}/launch/${got.net}/${got.address}`;
+    if (req.path !== at) return res.redirect(at + (req.url.includes('?') ? req.url.slice(req.url.indexOf('?')) : ''));
+    if (!req.user) res.set('X-Robots-Tag', 'noindex');
+    return own('fair', { got })(req, res);
+  });
+  // the agents (lib/agents): what they are, for anyone; one's own, for a member; and the page where one says yes or no to an agent that asks. Who is not logged in comes back to it afterwards
+  const tbotsOn = (req, res, next) => (tradebots && tradebots.on ? next() : next('route'));
+  app.get('/bots', tbotsOn, page('tbots'));
+  app.get('/app/bots', tbotsOn, (req, res) => (req.user ? member('tbotsmine')(req, res) : res.redirect('/login?next=bots')));
+  const agentsOn = (req, res, next) => (agents.on().length ? next() : next('route'));
+  app.get('/agents', agentsOn, page('agents'));
+  app.get('/agents/refused', agentsOn, (req, res) => {
+    res.set('X-Robots-Tag', 'noindex');
+    return page('agentsno', { got: { why: String(req.query.why || '') } })(req, res);
+  });
+  app.get('/app/agents', agentsOn, (req, res) => (req.user ? member('agentsmine')(req, res) : res.redirect('/login?next=agents')));
+  app.get('/app/agents/connect', agentsOn, (req, res) => {
+    if (req.user) return member('agentslink')(req, res);
+    const n = `agent-${req.query.r}`;
+    return res.redirect(askNext(n) ? `/login?next=${n}` : '/agents');
+  });
+  const lockerOn = (req, res, next) => (locks.on().length ? next() : next('route'));
+  app.get('/lock', lockerOn, page('lockfind'));
+  app.get('/lock/new', lockerOn, page('locknew'));
+  app.get(/^\/lock\/(\d{1,12})$/, lockerOn, async (req, res) => {
+    const seen = await locks.title(req.params[0]).catch(() => null);
+    if (!seen) res.status(404);
+    return page('lockpage', { got: seen })(req, res);
+  });
+  const Card = require('./lib/card');
+  const cards = new Map();
+  const cardLimit = S.limiter(60, 60_000);
+  app.get(/^\/lock\/(\d{1,12})\/card\.png$/, lockerOn, async (req, res) => {
+    const n = Number(req.params[0]);
+    const h = cards.get(n);
+    const send = (b) => res.set({ 'Content-Type': 'image/png', 'Cache-Control': 'public, max-age=600' }).send(b);
+    if (h && Date.now() - h.at < 600_000) return send(h.b);
+    const who = place(req);
+    if (!cardLimit.check(who)) return res.status(429).end();
+    cardLimit.hit(who);
+    const x = await locks.card(n).catch(() => null);
+    if (!x) return res.redirect(302, '/img/lock.png');
+    const b = Card.lock(x);
+    if (cards.size > 200) cards.clear();
+    cards.set(n, { at: Date.now(), b });
+    return send(b);
+  });
+  // Fort Sale: the open sales, and the page of each one with its picture
+  const saleOn = (req, res, next) => (sales.on().length ? next() : next('route'));
+  app.get('/sale', saleOn, page('sales'));
+  app.get(/^\/sale\/(\d{1,12})$/, saleOn, async (req, res) => {
+    const seen = await sales.title(req.params[0]).catch(() => null);
+    if (!seen) res.status(404);
+    return page('sale', { got: seen })(req, res);
+  });
+  const flyers = new Map();
+  app.get(/^\/sale\/(\d{1,12})\/card\.png$/, saleOn, async (req, res) => {
+    const n = Number(req.params[0]);
+    const h = flyers.get(n);
+    const send = (b) => res.set({ 'Content-Type': 'image/png', 'Cache-Control': 'public, max-age=300' }).send(b);
+    if (h && Date.now() - h.at < 300_000) return send(h.b);
+    const who = place(req);
+    if (!cardLimit.check(who)) return res.status(429).end();
+    cardLimit.hit(who);
+    const x = await sales.card(n).catch(() => null);
+    if (!x) return res.redirect(302, '/img/sale.png');
+    const b = Card.sale(x);
+    if (flyers.size > 200) flyers.clear();
+    flyers.set(n, { at: Date.now(), b });
+    return send(b);
+  });
+  // the page of one token, whose picture says the whole analysis (lib/analysis.js): the link that people share
+  const Words = require('./lib/tokenwords');
+  const lookLimit = S.limiter(20, 10 * 60_000);
+  const lookAt = async (req) => {
+    const [a] = tokens.find(String(req.params.address || '').slice(0, 80));
+    if (!a) return null;
+    const who = place(req);
+    if (!lookLimit.check(who)) return { a };
+    lookLimit.hit(who);
+    return {
+      a,
+      v: await Promise.race([
+        analysis.analyse(a).catch(() => null),
+        new Promise((ok) => {
+          setTimeout(() => ok(null), 8000).unref();
+        }),
+      ]),
+    };
+  };
+  app.get('/check/:address', async (req, res) => {
+    const s = await lookAt(req);
+    if (!s) {
+      res.status(404);
+      return page('check')(req, res);
+    }
+    res.set('X-Robots-Tag', 'noindex');
+    const ok = s.v && s.v.found && s.v.level !== 'unknown';
+    return page('check', { got: { address: s.a, ...(ok ? { title: Words.title(s.v) } : {}) } })(req, res);
+  });
+  const drawn = new Map();
+  app.get('/check/:address/card.png', async (req, res) => {
+    const png = (b) => res.set({ 'Content-Type': 'image/png', 'Cache-Control': 'public, max-age=300' }).send(b);
+    const old = drawn.get(req.params.address);
+    if (old && Date.now() - old.at < 300_000) return png(old.b);
+    const s = await lookAt(req);
+    if (!s || !s.v || !s.v.found || s.v.level === 'unknown') return res.redirect(302, '/img/check.png');
+    const b = Card.token(Words.picture(s.v));
+    if (drawn.size > 40) drawn.clear();
+    drawn.set(req.params.address, { at: Date.now(), b });
+    return png(b);
+  });
+  // the page of a wallet's gains, for anyone. The link of one wallet carries its address: its title and its picture say the result when it is known in time
+  const trackerOn = (req, res, next) => (track.on() ? next() : next('route'));
+  app.get('/pnl', trackerOn, page('trackpage'));
+  const trackLook = S.limiter(20, 10 * 60_000);
+  const spanOf = (req) => ([1, 30].includes(Number(req.query.days)) ? Number(req.query.days) : 7);
+  const trackSeen = async (req) => {
+    const address = track.vet(req.params.address);
+    if (!address) return null;
+    const days = spanOf(req);
+    const who = place(req);
+    if (!trackLook.check(who)) return { address, days };
+    trackLook.hit(who);
+    const r = await Promise.race([
+      track.shared(address, days).catch(() => null),
+      new Promise((ok) => {
+        setTimeout(() => ok(null), 6000).unref();
+      }),
+    ]);
+    return { address, days, r };
+  };
+  app.get('/pnl/:address', trackerOn, async (req, res) => {
+    const s = await trackSeen(req);
+    if (!s) {
+      res.status(404);
+      return page('trackpage')(req, res);
+    }
+    res.set('X-Robots-Tag', 'noindex');
+    return page('trackpage', { got: { address: s.address, days: s.days, ...(s.r && s.r.count ? track.words(s.r) : {}) } })(req, res);
+  });
+  app.get('/pnl/:address/card.png', trackerOn, async (req, res) => {
+    const s = await trackSeen(req);
+    if (!s || !s.r || !s.r.count) return res.redirect(302, '/img/pnl.png');
+    return res.set({ 'Content-Type': 'image/png', 'Cache-Control': 'public, max-age=300' }).send(Card.pnl(track.picture(s.r)));
+  });
+  app.get('/pact/:id', (req, res, next) => {
+    if (!pacts.on().length) return next();
+    res.set('X-Robots-Tag', 'noindex');
+    return page('pact')(req, res);
+  }); // the link of a pact
   app.get('/pocket/:id', (req, res, next) => {
     if (!pockets.on().length) return next();
     res.set('X-Robots-Tag', 'noindex');
     return page('pocket')(req, res);
   }); // the link of a shared pocket
+  app.get('/claim/:id', (req, res, next) => {
+    if (!claims.on().length) return next();
+    res.set('X-Robots-Tag', 'noindex');
+    return page('claim', { user: !!req.user })(req, res);
+  }); // the page of a pocket to claim from
   app.get('/pay/:id', (req, res) => {
     res.set('X-Robots-Tag', 'noindex');
     return page('pay')(req, res);
@@ -3016,16 +4570,71 @@ function createApp(opts = {}) {
       return res.redirect(
         name === 'connect'
           ? '/login?next=connect'
-          : name === 'send' && askNext(`pay-${req.query.ask}`)
-            ? `/login?next=pay-${req.query.ask}`
-            : name === 'pockets' && askNext(`pocket-${req.query.p}`)
-              ? `/login?next=pocket-${req.query.p}`
-              : '/login'
+          : name === 'gifts' && thanks.current()
+            ? '/login?next=share'
+            : name === 'send' && askNext(`pay-${req.query.ask}`)
+              ? `/login?next=pay-${req.query.ask}`
+              : name === 'pacts' && askNext(`pact-${req.query.p}`)
+                ? `/login?next=pact-${req.query.p}`
+                : name === 'pockets' && askNext(`pocket-${req.query.p}`)
+                  ? `/login?next=pocket-${req.query.p}`
+                  : '/login'
       );
     res.set('Cache-Control', 'no-store');
     page(name)(req, res);
   };
   app.get('/app', member('app'));
+  // the trading pages (lib/market): the list, and one token by its network and its address. A member who opens a public link goes to the page where one can buy
+  if (market) {
+    const titles = new Map();
+    const seenToken = async (req) => {
+      const t = market.which(req.params.net, req.params.token);
+      if (!t) return null;
+      const k = `${t.id}|${t.a}`;
+      const h = titles.get(k);
+      const c = t.id === 501 ? solana : chainById.get(t.id);
+      const got = {
+        born: !!launch && launch.has(t.id, t.a),
+        net: market.keyOf(t.id),
+        chainId: t.id,
+        address: t.id === 501 ? t.a : require('ethers').getAddress(t.a),
+        netName: c.name,
+        title: '',
+      };
+      if (h && Date.now() - h.at < 30_000) return { ...got, title: h.v };
+      const x = await Promise.race([
+        market.feeds.head(t.id, t.a).catch(() => null),
+        new Promise((ok) => {
+          setTimeout(() => ok(null), 1500).unref();
+        }),
+      ]);
+      const v = x ? `${x.symbol} ${require('./lib/tokenwords').price(x.usd)}` : '';
+      if (titles.size > 500) titles.clear();
+      titles.set(k, { at: Date.now(), v });
+      return { ...got, title: v };
+    };
+    app.get('/market', (req, res) => (req.user ? res.redirect('/app/market') : page('market')(req, res)));
+    app.get('/app/market', member('market'));
+    app.get(['/market/:net/:token', '/app/market/:net/:token'], (req, res, next) => {
+      const got = launch.opening(req.params.net, req.params.token);
+      return got && !got.on ? res.redirect(`${req.user ? '/app' : ''}/launch/${got.net}/${got.address}`) : next();
+    }); // its market does not exist before it opens
+    app.get('/market/:net/:token', async (req, res, next) => {
+      const got = await seenToken(req);
+      if (!got) return next();
+      if (req.user)
+        return res.redirect(`/app/market/${got.net}/${got.address}${Number(req.query.t) > 0 ? `?t=${Number(req.query.t)}` : ''}`);
+      res.set('X-Robots-Tag', 'noindex');
+      return page('markettoken', { got })(req, res);
+    });
+    app.get('/app/market/:net/:token', async (req, res, next) => {
+      const got = await seenToken(req);
+      if (!got) return next();
+      if (!req.user) return res.redirect(`/market/${got.net}/${got.address}`);
+      res.set('Cache-Control', 'no-store');
+      return page('markettoken', { got })(req, res);
+    });
+  }
   app.get('/app/send', member('send'));
   app.get('/app/trade', (req, res, next) => (tradeOn ? member('trade')(req, res) : next()));
   app.get('/app/buy', (req, res, next) => (tradeOn ? member('buy')(req, res) : next()));
@@ -3038,13 +4647,30 @@ function createApp(opts = {}) {
   app.get('/app/receive', member('receive'));
   app.get('/app/menu', member('menu'));
   app.get('/app/history', member('history'));
+  app.get('/app/cleanup', member('cleanup'));
+  app.get('/app/locks', (req, res, next) => (locks.on().length ? member('locks')(req, res) : next()));
+  app.get('/app/launch', (req, res, next) => (launch.on().length ? member('launch')(req, res) : next()));
+  app.get('/app/sale', (req, res, next) => (sales.on().length ? member('sell')(req, res) : next()));
+  app.get('/app/tracker', (req, res, next) => (track.on() ? member('tracker')(req, res) : next()));
   app.get('/app/find', member('find'));
   app.get('/app/request', member('request'));
-  app.get('/app/pockets', (req, res, next) => (pockets.on().length ? member('pockets')(req, res) : next()));
+  app.get('/app/pacts', (req, res, next) => (pacts.on().length ? member('pacts')(req, res) : next()));
+  app.get('/app/pockets', (req, res, next) => (pockets.on().length || claims.on().length ? member('pockets')(req, res) : next()));
   app.get('/app/protect', member('protect'));
   app.get('/app/alerts', member('alerts'));
   app.get('/app/emergency', member('emergency'));
   app.get('/app/gas', (req, res, next) => (tradeOn ? member('gas')(req, res) : next()));
+  // a site that has Fort Wallet in its list of wallets opens this address, as WalletConnect writes it. What is in it is a secret between the site and the wallet: it goes on after a # sign, where no
+  // server reads it, through the login page if one is needed, and the page Connect asks before it accepts anything
+  app.get('/wc', (req, res) => {
+    const u = String(req.query.uri || '');
+    res.set('Cache-Control', 'no-store');
+    res.set('Referrer-Policy', 'no-referrer');
+    return res.redirect(
+      303,
+      /^wc:[0-9a-f]{64}@2\?[\w.~%=&+:/-]{1,600}$/i.test(u) ? `/app/connect#wc=${encodeURIComponent(u)}` : '/app/connect'
+    );
+  });
   app.get(
     '/app/connect',
     (req, res, next) => {
@@ -3063,13 +4689,18 @@ function createApp(opts = {}) {
   app.get('/app/discover', (req, res, next) => (tradeOn ? member('discover')(req, res) : next()));
   app.get('/app/pnl', (req, res, next) => (tradeOn ? member('pnl')(req, res) : next()));
   app.get('/app/networks', member('networks'));
+  app.get('/app/news', (req, res, next) => (news.on ? member('news')(req, res) : next()));
   app.get('/app/wallets', member('wallets'));
   app.get('/app/permissions', member('permissions'));
+  app.get('/app/quantum', member('quantumapp'));
   app.get('/app/anubis', (req, res, next) => (bridge6714.enabled() ? member('anubis')(req, res, next) : next()));
   app.get('/app/export', member('export'));
   app.get('/app/settings', member('settings'));
   app.get('/app/vault', member('vault'));
   app.get('/app/chat', member('chat'));
+  app.get('/app/people', member('people'));
+  app.get('/app/rewards', member('rewards'));
+  app.get('/app/claim', member('gifts'));
   app.get('/app/x', (req, res, next) => (xpay.ready() ? member('post')(req, res) : next()));
   app.get('/robots.txt', (req, res) =>
     res.type('text/plain').send('User-agent: *\nDisallow: /app\nDisallow: /api/\nSitemap: https://www.fortwallet.app/sitemap.xml\n')
@@ -3078,7 +4709,7 @@ function createApp(opts = {}) {
     res
       .type('application/xml')
       .send(
-        `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${['/', '/security', '/fees', '/faq', '/demo/', '/signup', '/login', '/terms', '/privacy'].map((u) => `<url><loc>https://www.fortwallet.app${u}</loc></url>`).join('')}</urlset>\n`
+        `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${['/', ...(process.env.WORLD !== '0' ? ['/world'] : []), '/score', '/check', '/quantum', ...(market ? ['/market'] : []), ...(news.on ? ['/news'] : []), ...(solana ? ['/cleanup'] : []), ...(locks.on().length ? ['/lock'] : []), ...(launch.on().length ? ['/launch'] : []), ...(sales.on().length ? ['/sale'] : []), ...(bets.on() ? ['/bet'] : []), ...(perps.on ? ['/perps'] : []), ...(opps.on ? ['/opportunities'] : []), ...(tradebots && tradebots.on ? ['/bots'] : []), ...(agents.on().length ? ['/agents'] : []), '/security', '/fees', '/faq', '/demo/', '/signup', '/login', '/terms', '/privacy'].map((u) => `<url><loc>https://www.fortwallet.app${u}</loc></url>`).join('')}</urlset>\n`
       )
   );
   app.get('/favicon.ico', (req, res) => res.redirect(301, '/img/favicon.svg'));
