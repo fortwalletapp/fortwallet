@@ -54,6 +54,7 @@ address comes from the code itself. That is why the address of a contract is kno
 | Program | Address | What it does | Who has power over it |
 | --- | --- | --- | --- |
 | [Shared pockets](../solana/pocket) | `7Ubar91URom6oMTLg8rn6dF1q9c6bFUj5dAXuWEqT3o7` | The shared pockets and the pockets to claim from | Nobody: the program is final |
+| [Token bots](../solana/trader) | shown on the page before you sign | One pocket for each bot, with its limits. It can trade at pump.fun, and nowhere else | Nobody: the program is final |
 | [Payments by tweet](../solana/xpay) | shown on the page before you sign | The same rules as FortXPay | Nobody can change the program: it is final. The key of our server and the pause are the same as for FortXPay, within the same limits |
 
 `bash build.sh check` in each folder tells whether the program that we publish is the one of its source.

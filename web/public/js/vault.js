@@ -331,7 +331,11 @@
   async function balanceOf(a, who) {
     return a.key === ZERO ? BigInt(await rpc('eth_getBalance', [who, 'latest'])) : (await read(ERC20, a.key, 'balanceOf', [who]))[0];
   }
-  const when = (t) => new Date(Number(t) * 1000).toLocaleString();
+  const when = (t) =>
+    new Date(Number(t) * 1000).toLocaleString(undefined, {
+      dateStyle: 'medium',
+      timeStyle: 'short',
+    }); /* never 1/3/2027: half of the world reads another month */
   const dur = (s) => {
     s = Number(s);
     if (s % 86400 === 0) return `${s / 86400} day${s === 86400 ? '' : 's'}`;

@@ -77,7 +77,15 @@
             li.append(b);
             return li;
           })
-        : [el('li', 'muted', 'Nobody can spend your tokens through Fort Wallet right now.')])
+        : [
+            el(
+              'li',
+              'muted',
+              r.unread.length
+                ? 'Nothing was found on the networks that answered.' /* one of them did not: nobody can promise more */
+                : 'Nobody can spend your tokens through Fort Wallet right now.'
+            ),
+          ])
     );
     const t = $('#p-tweets');
     t.hidden = !(r.tweets || []).length;

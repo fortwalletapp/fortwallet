@@ -57,7 +57,7 @@ Three things can act while you sleep. Each one is off until you switch it on, an
 | | What it can do | What it can never do | At worst, if its key is stolen |
 | --- | --- | --- | --- |
 | **An agent** (`evm/src/FortAgent.sol`) | Pay from a pocket of its own, so much at a time and so much in 24 hours, perhaps only to the people of your list | Go over these limits, or touch the rest of your wallet | It takes what it could pay, until you stop it |
-| **A token bot with real money** (`evm/src/FortTrader.sol`) | Buy and sell tokens from a pocket of its own, so much at a time and so much in 24 hours. What it sells comes back to the pocket | Send the money of the pocket to an address | Through false pools, it takes what it could spend in a day, and sells badly what is there, until you stop it |
+| **A token bot with real money** (`evm/src/FortTrader.sol`, `solana/trader/src/lib.rs`) | Buy and sell tokens from a pocket of its own, so much at a time and so much in 24 hours. What it sells comes back to the pocket | Send the money of the pocket to an address. On Solana, trade anywhere else than at pump.fun: the curve and the pool of each token are calculated by the program itself | Through false pools (not on Solana), it takes what it could spend in a day, and sells badly what is there, until you stop it |
 | **A bot of Fort Perps** | Open and close positions on your account of Hyperliquid, for 180 days at most | Withdraw: Hyperliquid refuses it to this kind of key | It trades badly with what is on that account, until you take the permission back |
 
 - The key of an **agent** is made in your browser, and locked with a secret that goes to the agent and that we do not keep. Our database holds locked keys only.

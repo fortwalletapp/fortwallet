@@ -3,7 +3,9 @@
 //   - A small token: how large the purchases and the sales of the last five minutes are, without a crowd of tiny ones. Nothing else. Models that learn on everything one knows of a token were tried on
 //     30,705 tokens of the past (tools/tradebots): what they found in one week was gone in the next, and this single look stood better (the numbers are in past.js).
 //   - A large token: how much it fell in 24 hours. Large and old tokens often come back a part of the way; those that have just risen do not pay for the costs.
-//   - A network is only compared with itself: a trade on Ethereum is always larger than one on Solana.
+//   - A network is only compared with itself: a trade on Ethereum is always larger than one on Solana. A newborn is only compared with the newborns.
+//   - A token gets its mark once, at its first look (index.js, weigh), then again six hours later. One that is read every few seconds always has a moment when it beats ninety-nine others: that moment is
+//     its top, and the past that our rules come from looked at each token once.
 //   - The mark is a guess, and most small tokens fall: this is why a bot has a size, a limit for the day and an hour when it leaves.
 const MIN = 60_000;
 const HOUR = 60 * MIN;
@@ -13,10 +15,8 @@ const ln = (x) => (ok(x) && x >= 0 ? Math.log10(1 + x) : NaN);
 const nn = (x) => (ok(x) ? x : NaN);
 const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
 const SMALL = 3e6;
-/* dollars: under it a token is small */ const FEW = {
-  small: 150,
-  large: 20,
-}; /* how many must have been seen before one says "the best" */
+/* dollars: under it a token is small */ const YOUNG = 30 * MIN;
+/* how long it is a newborn */ const FEW = { small: 150, large: 20 }; /* how many must have been seen before one says "the best" */
 
 /** the mark of a small one: the average trade of five minutes (its logarithm), less what a crowd weighs. -1 when there are too few trades to say */
 function mark(r) {
@@ -26,7 +26,12 @@ function mark(r) {
   return n >= 8 && v > 0 ? Math.log10(v / n) - Math.max(0, Math.log10(n) - 2.3) * 0.6 : -1;
 }
 /** the mark of a large one: what it lost in a day, in percent */ const dip = (r) => (ok((r.ch || {}).h24) ? -r.ch.h24 : NaN);
-/** those that it is compared with */ const group = (r, large) => (large ? 'large' : `small:${r.c}:${r.cap >= SMALL ? 'm' : 's'}`);
+const young = (r, now) => ok(r.born) && r.born > 0 && now - r.born < YOUNG;
+/** those that it is compared with. now: the moment of the look; without it, newborns are not set apart */ const group = (
+  r,
+  large,
+  now = null
+) => (large ? 'large' : `small:${r.c}:${r.cap >= SMALL ? 'm' : 's'}${now !== null && young(r, now) ? ':n' : ''}`);
 
 /** what is known of a token at one moment, always in this order: kept with what it became, so that a better mark can be looked for later */
 const LOOKS = [
@@ -145,6 +150,7 @@ function makeJudge({ now = () => Date.now() } = {}) {
     mark,
     dip,
     group,
+    young,
     looks,
     note,
     rank,
@@ -155,4 +161,4 @@ function makeJudge({ now = () => Date.now() } = {}) {
     },
   };
 }
-module.exports = { makeJudge, mark, dip, group, looks, LOOKS, SMALL, FEW };
+module.exports = { makeJudge, mark, dip, group, young, looks, LOOKS, SMALL, YOUNG, FEW };

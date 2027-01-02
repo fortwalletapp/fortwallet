@@ -2388,10 +2388,27 @@ function mountX(
   };
   /** another key of this server, for another work: made from the one that it already keeps, so that there is nothing more to save. null while there is none */ const keyFor =
     (name) => (keys ? keccak256(toUtf8Bytes(`fort-wallet ${name}|${keys.attester}`)) : null);
+  /** the last posts of our own account, for the public group (lib/herald.js). null while it is not connected */ const ownPosts = async (
+    since
+  ) => {
+    const b = bot();
+    if (!b || lost()) return null;
+    const l = await x.own(await botToken(), b.id, since && since !== '0' ? since : null);
+    if (l.length) q.spend.run(day(), 0, 0, l.length * 5, 0);
+    return l.map((p) => ({ ...p, handle: b.handle }));
+  };
+  /** the X account that somebody linked to their wallet, for the quests: its number, never shown. null: none */ const linkOf = (
+    userId
+  ) => {
+    const l = q.link.get(userId);
+    return l ? { id: String(l.x_id), handle: l.handle } : null;
+  };
   return {
     keyFor,
     ready,
     running,
+    ownPosts,
+    linkOf,
     named,
     take,
     drops,

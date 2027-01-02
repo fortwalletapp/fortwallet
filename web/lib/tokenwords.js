@@ -89,6 +89,7 @@ const SAY = {
   'creator-rugs': (v) => `Its creator made tokens that crashed, says ${v}`,
   issuer: () => 'Robinhood, which issues it, can stop it or create more',
   'no-market': () => 'No market found: no buyer',
+  emptied: () => 'Its market was emptied: nobody can sell',
   elsewhere: () => 'It trades on exchanges that we do not read',
   thin: (v) => `Selling $1,000 would bring about ${money(after(v, 1000))}`,
   small: (v) => `Selling $1,000 would bring about ${money(after(v, 1000))}`,
@@ -126,12 +127,12 @@ const aged = (a, now) => !!a.born && !(a.trusted && now - a.born < 365 * DAY);
 function figures(a, now) {
   const w = a.world;
   const m = a.market || {};
-  const usd = m.usd || (w && w.usd);
-  const l = [];
+  const usd = (m.dry ? 0 : m.usd) || (w && w.usd);
+  /* the price of an emptied market says anything */ const l = [];
   const ch = m.change || {};
   const h24 = ch.h24 !== null && ch.h24 !== undefined ? ch.h24 : w ? w.change.h24 : null;
   if (usd) l.push(`Price ${price(usd)}${h24 === null ? '' : ` (${move(h24)} in 24 h)`}`);
-  const cap = (w && w.cap) || m.cap;
+  const cap = (w && w.cap) || (m.dry ? 0 : m.cap);
   const liq = m.liq || a.liq;
   const val = [cap ? `Market cap ${money(cap)}` : '', liq ? `Liquidity ${money(liq)}` : ''].filter(Boolean);
   if (val.length) l.push(val.join(', ').replace(', L', ', l'));

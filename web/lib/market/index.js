@@ -232,7 +232,7 @@ function mountMarket(
     return res.json({
       at: now(),
       usd: fresh || (h && h.usd) || null,
-      head: h && { usd: h.usd, change: h.change, cap: h.cap, liq: h.liq, vol: h.vol, buys: h.buys, sells: h.sells, tx: h.tx },
+      head: h && { usd: h.usd, change: h.change, cap: h.cap, liq: h.liq, dry: h.dry, vol: h.vol, buys: h.buys, sells: h.sells, tx: h.tx },
       tape: (tape || []).filter((x) => x.at > since).slice(0, 60),
       crowd: crowd.newest() > from ? crowd.token(t.id, t.a).filter((x) => x.id > from) : [],
       top: crowd.newest(),

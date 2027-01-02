@@ -2,6 +2,36 @@
 
 The site is updated often, and this repository after it. Dates are those of the versions online. The newest first.
 
+## 2 January 2027
+
+**New**
+- **Token bots with real money on Solana.** Each one has a pocket of its own, held by a program that nobody can change (`solana/trader/src/lib.rs`): it buys and
+  sells the tokens of pump.fun, on their curve then in their pool, and nothing else. Every purchase is tried together with its sale before it leaves.
+- **Token bots: silence is not a no.** A trade that left is only forgotten when the network itself says that it can no longer happen. When the nodes are down, nobody decides,
+  and when none of them remembers, the pocket says what it holds (`web/lib/tradebots/real.js`).
+- The pages of the bots say how many tokens were looked at, in the last 24 hours and since the first one.
+- **A public group on Telegram**, with a bot that says each purchase and each sale of our token as the network wrote it, and takes scams away
+  (`web/lib/herald.js`).
+- **Three quests**: find the address of a contract in this repository, join the group, link an X account (`web/lib/quests.js`). Nobody is ever paid for a
+  star, a follow or a like.
+- The home page leads to this code.
+
+**Corrected**
+- A token bot with real money: when the opening of its pocket had been interrupted, its page took away every six seconds what one was typing. What the
+  network refuses is now said in plain words, and what was typed stays there.
+- The line of a bot with real money follows what its trades won or lost. Money that was put in looked like a gain.
+- "Everything is back in your wallet" was not exact: what is left for network fees comes back when the bot is removed. The page says so.
+- `npm run check:contracts` asks for the contracts to be compiled when they are not, instead of calling it an alarm.
+- Quantum check: Solana announced two steps, and the page says both.
+- **How the small token bots choose.** In their first night, with pretend money, they lost what the trades cost: they bought tokens that were days old, at their highest moment.
+  Each token is now judged once, and not at every second; newborns are compared with newborns only; and both bots buy only in the first half hour of a token, with $23,000 or more
+  in its pool. On the past this does better. It is the past, and the page says so (`web/lib/tradebots/judge.js`, `web/public/js/tradebotlib.js`).
+- **A pool that was emptied is a loss.** A price stays in it that nobody can sell at, and a bot with pretend money could count it as a gain. Token check now gives such a token 1 out of 100.
+- Send: the coin on the screen stays the one you chose while the balances arrive.
+- When a network does not answer for one token, its last amount stays in the list, with a word about it, instead of leaving the total.
+- "Nobody can spend your tokens" is no longer said when a network did not answer.
+- Dates are written the same way for everybody (Jan 3, 2027), and a link keeps its language when a page leads to another.
+
 ## 1 January 2027
 
 **New**

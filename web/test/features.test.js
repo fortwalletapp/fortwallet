@@ -552,6 +552,31 @@ test('translations: no lost mark, no lost value, pages keep their structure, Eng
   assert.ok(!h.includes('/lang/'));
   assert.deepEqual([...new Set([...h.matchAll(/<option value="(\w\w)"/g)].map((m) => m[1]))], ['en', 'zh', 'es', 'it']);
 });
+test('the group on Telegram and the code, on the home page: nothing until they exist, then their own marks', () => {
+  const V = require('../views/pages');
+  const old = [process.env.TELEGRAM_GROUP, process.env.SOURCE_URL];
+  const home = (g, s = '') => {
+    process.env.TELEGRAM_GROUP = g;
+    process.env.SOURCE_URL = s;
+    return V.render('home', {});
+  };
+  try {
+    for (const no of ['', '-1001234567890', '@ab', 'fortpeople', '@fort"><script>', 'https://t.me/fortpeople']) {
+      const h = home(no);
+      assert.ok(!/href="https:\/\/t\.me/.test(h), no);
+      assert.ok(!h.includes('class="hero-open"'), no);
+    }
+    const h = home('@fortpeople', 'https://github.com/a/b');
+    assert.equal((h.match(/href="https:\/\/t\.me\/fortpeople"/g) || []).length, 2);
+    const row = h.slice(h.indexOf('class="hero-open"'));
+    assert.ok(row.indexOf('/img/links/github.svg') > 0 && row.indexOf('/img/links/github.svg') < row.indexOf('/img/links/telegram.svg'));
+  } finally {
+    ['TELEGRAM_GROUP', 'SOURCE_URL'].forEach((k, i) => {
+      if (old[i] === undefined) delete process.env[k];
+      else process.env[k] = old[i];
+    });
+  }
+});
 test('the link to the public code: nothing by default, a GitHub repository and nothing else, in the four languages', () => {
   const V = require('../views/pages');
   const old = process.env.SOURCE_URL;
@@ -570,7 +595,11 @@ test('the link to the public code: nothing by default, a GitHub repository and n
     ])
       assert.deepEqual(links(no), ['', '', ''], no);
     const at = 'href="https://github.com/some-name/fort.wallet"';
-    assert.deepEqual(links(' https://github.com/some-name/fort.wallet/ '), [at, `${at} ${at}`, at]);
+    assert.deepEqual(links(' https://github.com/some-name/fort.wallet/ '), [
+      `${at} ${at} ${at}`,
+      `${at} ${at} ${at}`,
+      `${at} ${at}`,
+    ]); /* the line and the mark at the bottom of each page, the button of the home page, the words of Security */
     for (const [c, word] of [
       ['zh', '源代码'],
       ['es', 'Código fuente'],

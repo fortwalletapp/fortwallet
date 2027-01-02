@@ -98,6 +98,36 @@ test('EVM: every token with a balance, flagged tokens skipped, prices from the l
   assert.equal(r.partial, false);
 });
 
+test('EVM: a token whose node says nothing is named, it is not taken for an empty one', async () => {
+  const mute = tok(7);
+  const call = async (c, m, p) => {
+    if (m === 'eth_getBalance') return word(5n);
+    const { to, data } = p[0];
+    if (!to || to.toLowerCase() === H.MULTICALL3?.toLowerCase() || data.includes(mute.slice(2)))
+      throw Object.assign(new Error('historical state is not available'), { rpc: { code: -32000 }, status: 200 });
+    if (to.toLowerCase() === mute)
+      throw Object.assign(new Error('historical state is not available'), { rpc: { code: -32000 }, status: 200 });
+    return word(3n);
+  };
+  const r = await H.evm(
+    {
+      id: 1,
+      symbol: 'ETH',
+      rpc: 'mute',
+      tokens: [
+        { symbol: 'USDC', address: tok(7), decimals: 6 },
+        { symbol: 'USDT', address: tok(8), decimals: 6 },
+      ],
+    },
+    OWNER,
+    { call, held: new Set([tok(9)]), list: [{ symbol: 'PEPE', address: tok(9), decimals: 18 }] }
+  );
+  assert.ok(r.missed.includes(mute));
+  assert.ok(!r.missed.includes(tok(8)));
+  assert.ok(!r.assets.some((x) => x.token === mute));
+  assert.equal(r.assets.find((x) => x.token === tok(8)).balance, '3');
+  assert.equal(r.partial, true);
+});
 test('EVM: without Multicall3 our own tokens are read one by one; a dropped request is retried', async () => {
   const { call } = stubEvm({ [tok(1)]: 7_000_000n }, { multicall: false, failFirst: 1 });
   const r = await H.evm(chain, OWNER, { call, list: [] });

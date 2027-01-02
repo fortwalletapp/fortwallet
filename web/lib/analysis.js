@@ -144,7 +144,8 @@ function weigh(a, now = Date.now()) {
   if (has('small-part')) n.push(['small-part', own.get('small-part'), 'warn']); // a token launched here, in its first minutes
   // the market
   const liq = m.liq || a.liq || 0;
-  if (has('no-market')) add('no-market', null, 'bad', 70);
+  if (has('emptied')) add('emptied', null, 'bad', 95);
+  else if (has('no-market')) add('no-market', null, 'bad', 70);
   else if (liq && !big) {
     if (liq < 1000) add('thin', Math.round(liq), 'bad', 50);
     else if (liq < 10_000) add('thin', Math.round(liq), 'warn', 30);
@@ -159,7 +160,7 @@ function weigh(a, now = Date.now()) {
     else if (age < 7 * DAY) add('days', Math.round(age / DAY), 'warn', 12);
     else if (age < 30 * DAY) mark -= 7;
   }
-  if (m.change && m.change.h24 !== null) {
+  if (m.change && m.change.h24 !== null && !has('emptied')) {
     if (m.change.h24 <= -50) add('fell', m.change.h24, 'warn', 12);
     else if (m.change.h24 >= 150 && !big) add('rose', m.change.h24, 'warn', 6);
   }

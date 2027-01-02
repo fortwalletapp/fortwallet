@@ -23,6 +23,8 @@ const part = (x) => {
 /** what is not a token that people play with: a dollar, a coin in its wrapping, the share of a company */ const DULL =
   /\b(wrapped|staked|staking|bridged|restaked|liquid|tether|usd|eur|dollar|euro|stock|etf|treasury|gold)\b|xstock|tokenized|robinhood token|\(robinhood\)|^w?(eth|btc|sol|bnb|avax|pol|matic)$|^(st|cb|r|we|ws|ez|m|j|b|jito|js)(eth|btc|sol)$|btc$/i;
 const toy = (r) => !!r.known || (nice({ s: r.s || '', n: r.n || '' }) && !DULL.test(r.s || '') && !DULL.test(r.n || ''));
+/** the order in which the networks are read: Solana one time out of two. Most tokens are born there, and are judged in their first minutes */ const order =
+  (l) => (l.length > 1 && l.includes(501) ? l.filter((c) => c !== 501).flatMap((c) => [501, c]) : l);
 
 function makeEyes({
   feeds,
@@ -119,13 +121,17 @@ function makeEyes({
     ['1h', 'volume'],
     ['24h', 'volume'],
   ];
+  /** the newborns, which the small bots live on: those of the last half hour that people trade already, the newest first. One question out of two on Solana, one out of six elsewhere */ const NEW =
+    ['5m', 'creation_timestamp', { max_created: '30m' }];
+  const what = (c, i) =>
+    c === 501 ? (i % 2 ? ROUND[((i - 1) / 2) % ROUND.length] : NEW) : i % 6 === 5 ? NEW : ROUND[(i - Math.floor(i / 6)) % ROUND.length];
   async function gmgn(c) {
     const i = turn.get(c) || 0;
     turn.set(c, i + 1);
-    const [span, by] = ROUND[i % ROUND.length];
+    const [span, by, more = {}] = what(c, i);
     const d = await feeds.gmgn(
       '/v1/market/rank',
-      { chain: NETS[c].gm, interval: span, orderby: by, direction: 'desc', limit: 100 },
+      { chain: NETS[c].gm, interval: span, orderby: by, direction: 'desc', limit: 100, ...more },
       { cost: 3, calm: true }
     );
     const l = (d && d.data ? d.data.rank : d && d.rank) || [];
@@ -267,6 +273,6 @@ function makeEyes({
   /** what nobody saw for half an hour is forgotten */ const tidy = () => {
     for (const [k, r] of rows) if (now() - r.at > 30 * MIN && now() - (r.near || 0) > 30 * MIN && !r.known) rows.delete(k);
   };
-  return { see, look, large, rows, tidy, mine, state, get: (c, a) => rows.get(keyOf(c, a)) || null, keyOf, norm, fromRank, put };
+  return { see, look, large, rows, tidy, mine, what, state, get: (c, a) => rows.get(keyOf(c, a)) || null, keyOf, norm, fromRank, put };
 }
-module.exports = { makeEyes, keyOf, norm, toy };
+module.exports = { makeEyes, keyOf, norm, toy, order };

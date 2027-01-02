@@ -455,6 +455,53 @@ function mountHunt(
     return g;
   };
 
+  // ---------------- the gifts of the quests (lib/quests.js) ----------------
+  const QUEST = 14 * DAY;
+  /** the parcels of this size that nobody has, in the treasures of the quests: [{ h, parcel }] */ const shelf = (
+    tokens,
+    most = Infinity
+  ) => {
+    const out = [];
+    for (const h of open('quest').filter((x) => bits.has(x.id))) {
+      const had = new Set(q.taken.all(h.id).map((p) => p.parcel));
+      let k = 0;
+      for (const [n, raw] of sizes(h)) {
+        if (whole(h, raw) === tokens)
+          for (let i = k; i < k + n && out.length < most; i += 1)
+            if (!had.has(i) && !left(h, i) && fits(h, BigInt(raw))) out.push({ h, parcel: i });
+        k += n;
+      }
+    }
+    return out;
+  };
+  const questOf = (root, kind) =>
+    q.dayOf.get(
+      root,
+      kind,
+      0
+    ); /** a pass for somebody who did a quest: once for each person and each quest, whatever the day (day 0). What nobody took in two weeks can be asked again. null: none is left */
+  function award(root, kind, tokens, wallet) {
+    const had = questOf(root, kind);
+    if (had && had.state !== 'lost') return had;
+    const [s] = shelf(tokens, 1);
+    if (!s) return null;
+    if (had) db.prepare('DELETE FROM hunt_passes WHERE id = ?').run(had.id);
+    const id = q.give.run(
+      s.h.id,
+      s.parcel,
+      root,
+      kind,
+      String(rawOf(s.h, s.parcel)),
+      getAddress(wallet),
+      secs() + QUEST / 1000,
+      0,
+      null,
+      null,
+      now()
+    ).lastInsertRowid;
+    return q.pass.get(Number(id));
+  }
+
   // ---------------- the pages ----------------
   const lim = { at: limiter(140, MIN), read: limiter(90, MIN), act: limiter(20, MIN) };
   const pass = (k, who, res) => {
@@ -719,6 +766,12 @@ function mountHunt(
       : null;
   };
   return {
+    award,
+    questOf,
+    shelf,
+    walletOf,
+    known,
+    mark: (text) => (guide ? crypto.createHmac('sha256', guide.privateKey).update(text).digest('base64url').slice(0, 27) : null),
     on,
     running,
     tick,

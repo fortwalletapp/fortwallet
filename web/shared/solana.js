@@ -427,6 +427,7 @@ async function inspectSwap({ b64, me, from, to = null, amount, min = 0n, rpc }) 
 module.exports = {
   xpay: require('./solana-xpay'),
   pocket: require('./solana-pocket'),
+  trader: require('./solana-trader'),
   cleanup,
   inspectSwap,
   WSOL,

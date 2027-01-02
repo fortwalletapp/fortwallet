@@ -8,7 +8,7 @@ const crypto = require('node:crypto');
 const { LiteSVM, Clock } = require('litesvm');
 const kit = require('@solana/kit');
 const X = require('../shared/solana-xpay');
-const NO = { ...X.NO, ...require('../shared/solana-pocket').NO };
+const NO = { ...X.NO, ...require('../shared/solana-pocket').NO, ...require('../shared/solana-trader').NO };
 const { base58, base64 } = require('@scure/base');
 const TOKEN22 = 'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb';
 const META = 'metaqbxxUerdq28cj1RbAWkYQm3ybzjb6a8bt518x1s';
@@ -28,13 +28,13 @@ class SolChain {
   get time() {
     return Number(this.svm.getClock().unixTimestamp);
   }
-  setTime(t) {
+  setTime(t, slots = 1) {
     const c = this.svm.getClock();
-    this.svm.setClock(new Clock(c.slot + 1n, c.epochStartTimestamp, c.epoch, c.leaderScheduleEpoch, BigInt(t)));
+    this.svm.setClock(new Clock(c.slot + BigInt(slots), c.epochStartTimestamp, c.epoch, c.leaderScheduleEpoch, BigInt(t)));
   }
   jump(seconds) {
-    this.setTime(this.time + seconds);
-  }
+    this.setTime(this.time + seconds, Math.max(1, Math.round(seconds / 0.4)));
+  } // a block every 0.4 second
   // ---- accounts
   key(seed = crypto.randomBytes(32)) {
     const secret = new Uint8Array(seed);

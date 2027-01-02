@@ -161,9 +161,11 @@
     day(total, told, was);
     $('#pf-note').textContent = unpriced
       ? 'Some prices are unavailable right now; the total may be incomplete.'
-      : pf.chains.length === 1
-        ? 'Live balance on its network.'
-        : `Live balances on ${pf.chains.length} networks.`;
+      : pf.chains.some((x) => x.missing)
+        ? 'Some tokens could not be read right now; the total may be incomplete.'
+        : pf.chains.length === 1
+          ? 'Live balance on its network.'
+          : `Live balances on ${pf.chains.length} networks.`;
     const list = [...rows, ...(showSmall ? small : []), ...(showOther ? other : [])];
     const empty =
       !(pf.updating && round0 < 10) &&

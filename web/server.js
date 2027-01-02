@@ -847,6 +847,12 @@ function createApp(opts = {}) {
         });
       const r = isSol ? await solRow(c, owner, list, extra) : all && list.length > 400 ? await inTurn(ask) : await ask();
       if (lost && all && !isSol) r.partial = true;
+      // a token whose network did not answer keeps its last amount: a node that is silent must not make somebody believe that their dollars are gone
+      if (r.missed && r.missed.length) {
+        const mute = new Set(r.missed);
+        for (const a of (hit && hit.row.assets) || [])
+          if (a.token && a.balance && a.balance !== '0' && mute.has(a.token.toLowerCase())) r.assets.push({ ...a, late: true });
+      }
       if (!isSol) {
         const held = r.assets.filter((a) => a.token).map((a) => a.token.toLowerCase());
         if (!all) held.forEach((t) => w.pick.add(t));
@@ -869,6 +875,7 @@ function createApp(opts = {}) {
         chainId: c.id,
         assets: r.assets,
         partial: r.partial || (!all && !isSol && w.partial),
+        ...(r.missed && r.missed.length ? { missing: true } : {}),
         at: Date.now(),
         ...(early ? { updating: true } : {}),
       };
@@ -3798,7 +3805,7 @@ function createApp(opts = {}) {
         });
   app.locals.market = market;
   // the token bots: they read the market of Fort Trade, and play with pretend money (lib/tradebots). TOKEN_BOTS=0 switches them off
-  // with real money (lib/tradebots/real.js): TOKEN_BOTS_REAL={"8453":"0x..."} names the contract of each network, and the secret of the small wallets of the bots is in a file beside the database. TOKEN_BOTS_PRICE_USD: the price of one bot
+  // with real money (lib/tradebots/real.js): TOKEN_BOTS_REAL={"8453":"0x...","501":"<program>"} names the contract of each network, and the secret of the small wallets of the bots is in a file beside the database. TOKEN_BOTS_PRICE_USD: the price of one bot
   const botUsd =
     process.env.TOKEN_BOTS_PRICE_USD !== undefined &&
     process.env.TOKEN_BOTS_PRICE_USD !== '' &&
@@ -3810,7 +3817,7 @@ function createApp(opts = {}) {
       db,
       call: RPC.call,
       send: RPC.send,
-      chainById: (id) => chainById.get(Number(id)) || null,
+      chainById: (id) => (Number(id) === 501 ? solana : chainById.get(Number(id))) || null,
       coinUsd: dollarsOf,
       feeds: market.feeds,
       keyOf: market.keyOf,
@@ -3861,7 +3868,11 @@ function createApp(opts = {}) {
   app.locals.tradebots = tradebots;
   if (tradebots) {
     V.bots(() => tradebots.about);
-    V.botsReal(() => tradebots.realOn());
+    V.botsReal(() => {
+      const l = tradebots.realNets();
+      return l.length ? l : null;
+    });
+    V.botsSeen(() => tradebots.sight());
   }
   // the launchpad: a token in one transaction, whose liquidity nobody can take out (lib/launch.js). Off until LAUNCH is in .env
   launch = require('./lib/launch').mountLaunch(app, {
@@ -4057,6 +4068,41 @@ function createApp(opts = {}) {
     setInterval(() => {
       season.look().catch(() => {});
     }, 30_000).unref();
+  // the public group on Telegram (lib/herald.js), and the three quests (lib/quests.js)
+  const herald = require('./lib/herald').makeHerald({
+    db,
+    tg: alerts.tg,
+    call: (m, p) => {
+      const t = Coin.live();
+      return RPC.call(chainById.get(t.chainId), m, p, 9000);
+    },
+    ours: () => Coin.live(),
+    explorer: (id) => (chainById.get(id) || {}).explorer || '',
+    coinUsd: (id) => coinUsd(chainById.get(id)),
+    posts: (since) => (xpay.ownPosts ? xpay.ownPosts(since) : null),
+    bots: () => (tradebots && tradebots.on ? tradebots.brief() : null),
+    log: (...x) => console.log(...x),
+    noTimers: opts.noTimers,
+    ...(opts.herald || {}),
+  });
+  alerts.onGroup(herald.heard);
+  const quests = require('./lib/quests').mountQuests(app, {
+    db,
+    hunt,
+    needUser,
+    needAccount,
+    needAdmin,
+    fail,
+    limiter: S.limiter,
+    place,
+    season,
+    xOf: (id) => (xpay.linkOf ? xpay.linkOf(id) : null),
+    herald,
+    tgOf: alerts.telegramOf,
+    log,
+  });
+  app.locals.quests = quests;
+  if (!opts.noTimers) setInterval(quests.tidy, 3600_000).unref();
   // the community sale: our token at one fixed price for the people who have an account here (lib/thanks.js, evm/src/FortThanks.sol). Off until THANKS is in .env
   thanks = require('./lib/thanks').mountThanks(app, {
     db,
@@ -4330,6 +4376,19 @@ function createApp(opts = {}) {
     const m = /^(pay|pocket|pact)-([2-9A-HJ-NP-Za-km-z]{16})$/.exec(String(x || ''));
     return m ? (m[1] === 'pay' ? `/app/send?ask=${m[2]}` : `/app/${m[1]}s?p=${m[2]}`) : null;
   };
+  /** a link such as /app/send?lang=es, or /wc?lang=es, that leads somewhere else first (to log in, most often): the language goes on */
+  app.use((req, res, next) => {
+    const l = req.query.lang;
+    if (req.method !== 'GET' || !/^(en|es|it|zh)$/.test(typeof l === 'string' ? l : '') || req.path.startsWith('/api/')) return next();
+    const go = res.redirect.bind(res);
+    res.redirect = (a, b) => {
+      const [code, to] = b === undefined ? [302, a] : [a, b];
+      if (!/^\/(?!\/)/.test(to) || /[?&]lang=/.test(to)) return go(code, to);
+      const [path, hash] = to.split(/#(.*)/s);
+      return go(code, `${path}${path.includes('?') ? '&' : '?'}lang=${l}${hash === undefined ? '' : `#${hash}`}`);
+    };
+    return next();
+  });
   const guest = (name) => (req, res) =>
     req.user
       ? res.redirect(
@@ -4709,7 +4768,7 @@ function createApp(opts = {}) {
     res
       .type('application/xml')
       .send(
-        `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${['/', ...(process.env.WORLD !== '0' ? ['/world'] : []), '/score', '/check', '/quantum', ...(market ? ['/market'] : []), ...(news.on ? ['/news'] : []), ...(solana ? ['/cleanup'] : []), ...(locks.on().length ? ['/lock'] : []), ...(launch.on().length ? ['/launch'] : []), ...(sales.on().length ? ['/sale'] : []), ...(bets.on() ? ['/bet'] : []), ...(perps.on ? ['/perps'] : []), ...(opps.on ? ['/opportunities'] : []), ...(tradebots && tradebots.on ? ['/bots'] : []), ...(agents.on().length ? ['/agents'] : []), '/security', '/fees', '/faq', '/demo/', '/signup', '/login', '/terms', '/privacy'].map((u) => `<url><loc>https://www.fortwallet.app${u}</loc></url>`).join('')}</urlset>\n`
+        `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${['/', ...(process.env.WORLD !== '0' ? ['/world'] : []), '/score', '/check', '/quantum', ...(market ? ['/market'] : []), ...(news.on ? ['/news'] : []), ...(solana ? ['/cleanup'] : []), ...(locks.on().length ? ['/lock'] : []), ...(launch.on().length ? ['/launch'] : []), ...(sales.on().length ? ['/sale'] : []), ...(bets.on() ? ['/bet'] : []), ...(perps.on ? ['/perps'] : []), ...(opps.on ? ['/opportunities'] : []), ...(tradebots && tradebots.on ? ['/bots'] : []), ...(agents.on().length ? ['/agents'] : []), '/security', '/fees', '/faq', '/signup', '/login', '/terms', '/privacy'].map((u) => `<url><loc>https://www.fortwallet.app${u}</loc></url>`).join('')}</urlset>\n`
       )
   );
   app.get('/favicon.ico', (req, res) => res.redirect(301, '/img/favicon.svg'));

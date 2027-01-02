@@ -93,7 +93,7 @@ async function main() {
     if (named.length) console.log(`${' '.repeat(11)}written in it for good: ${named.join(', ')}`);
   }
   if (silent.length) console.error(`\nThese nodes did not answer, so nothing is known: try again, or name another node.\n${silent.join('\n')}`);
-  if (trouble.length) console.error(`\n${trouble.join('\n')}\n\nDo not use what is named above, and tell us (SECURITY.md).`);
+  if (trouble.length) console.error(`\n${trouble.join('\n')}\n\n${trouble.every((x) => /is not compiled here/.test(x)) ? 'Nothing is known about these: compile them first, then run this again.' : 'Do not use what is named above, and tell us (SECURITY.md).'}`);
   if (!trouble.length && !silent.length) console.log('\nEvery contract online is the one of this repository.');
   return process.exit(trouble.length ? 1 : silent.length ? 2 : 0);
 }

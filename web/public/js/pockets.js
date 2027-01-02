@@ -1084,11 +1084,12 @@
     const need = P.need(good, fee);
     if (!typed) $('#pk-amount').value = good.length ? plain(need, m.decimals) : '';
     const v = (x) => (price && price.usd ? ` (${usd(Number(plain(x, m.decimals)) * price.usd)})` : '');
-    $('#pk-sum').textContent = !good.length
-      ? ''
-      : own2()
-        ? `${fmtUnits(need, m.decimals, 6)} ${m.symbol}${v(need)} so that everyone can take their maximum. With this token, each wallet pays the network fee itself, in ${net().money[0].symbol}.`
-        : `${fmtUnits(need, m.decimals, 6)} ${m.symbol}${v(need)} so that everyone can take their maximum. ${fmtUnits(fee * BigInt(good.length), m.decimals, 6)} ${m.symbol} of it is for their network fees: what is not used stays yours.`;
+    $('#pk-sum').textContent =
+      !good.length || !price /* the network fee is not read yet: it is not zero */
+        ? ''
+        : own2()
+          ? `${fmtUnits(need, m.decimals, 6)} ${m.symbol}${v(need)} so that everyone can take their maximum. With this token, each wallet pays the network fee itself, in ${net().money[0].symbol}.`
+          : `${fmtUnits(need, m.decimals, 6)} ${m.symbol}${v(need)} so that everyone can take their maximum. ${fmtUnits(fee * BigInt(good.length), m.decimals, 6)} ${m.symbol} of it is for their network fees: what is not used stays yours.`;
     if (good.length && next !== null) {
       const n = BigInt(good.length);
       const keep = BigInt(price.deposit.base) + BigInt(price.deposit.each) * n;

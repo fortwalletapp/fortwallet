@@ -302,6 +302,8 @@
   const add = (p, raw) =>
     K.adding({ owner: p.owner, pocket: p.address, mint: mintOf(p.token), amount: raw, tp: tpOf(p.tp), decimals: p.decimals });
   window.FWPocketSol = {
+    rpc,
+    many,
     vet,
     tokens,
     examine,

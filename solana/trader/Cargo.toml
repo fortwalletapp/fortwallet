@@ -1,0 +1,23 @@
+[package]
+name = "forttrader"
+version = "1.0.0"
+edition = "2021"
+description = "Fort Wallet: the pocket of a token bot, the Solana side. Same rules as evm/src/FortTrader.sol."
+license = "MIT"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+pinocchio = { version = "=0.12.0", default-features = false, features = ["copy", "cpi"] }
+solana-define-syscall = "=5.4.0"
+
+[profile.release]
+overflow-checks = true
+lto = "fat"
+codegen-units = 1
+opt-level = 2
+panic = "abort"
+
+[workspace]

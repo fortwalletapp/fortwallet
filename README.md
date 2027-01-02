@@ -63,7 +63,8 @@ The site is updated first, this repository just after: for a short while, one ca
 
 **Programs that work for you** (test versions)
 - **Agents**: Claude, ChatGPT, Grok and others can pay from a pocket of their own, within limits that a contract holds.
-- **Token bots**: you write the rules, they buy and sell. Pretend money first. With real money, each one has a contract of its own, and you sign its limits.
+- **Token bots**: you write the rules, they buy and sell. Pretend money first. With real money, each one has a pocket of its own, and you sign its limits: a
+  contract on Base, Robinhood Chain and Ethereum, a program on Solana, where it trades the tokens of pump.fun.
 
 **And** Fort City, the same wallet as a town in 3D, with a public chat and private messages that only two people can read. All of it in English, Chinese, Spanish and
 Italian.
@@ -93,6 +94,7 @@ What we defend against, and what you still have to trust, is in [docs/SECURITY-M
 | `evm/` | The contracts for Ethereum-type networks. Those that are online: [docs/CONTRACTS.md](docs/CONTRACTS.md) |
 | `solana/xpay/` | The Solana program of the payments by tweet |
 | `solana/pocket/` | The Solana program of the shared pockets |
+| `solana/trader/` | The Solana program of the token bots |
 
 More in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 

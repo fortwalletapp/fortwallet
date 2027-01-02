@@ -17,7 +17,7 @@ process.env.POCKETS =
   process.env.AGENTS =
     '{"4663":"0x43f2eaa6E5De14353981759676188eAB1F658A24"}';
 process.env.POCKETS_SOLANA = process.env.POCKETS_PAY_TO_SOLANA = '1'.repeat(32);
-const X = { X_CLIENT_ID: 'only-for-this', X_CLIENT_SECRET: 'only-for-this' };
+const X = { TELEGRAM_GROUP: '@only_for_this', X_CLIENT_ID: 'only-for-this', X_CLIENT_SECRET: 'only-for-this' };
 const fs = require('node:fs');
 const path = require('node:path');
 const at = path.resolve(process.argv[2]);
@@ -36,7 +36,7 @@ const LIVE = {
   chainId: 4663,
   address: '0x0cB912bef859BAf3dA1ec457eEa9821f8D6c9364',
   name: 'Name',
-  symbol: 'SYM',
+  symbol: 'FORT' /* as on the site: a sentence that names it is looked for with that name */,
   decimals: 18,
   supply: '1000000000000000000000',
   at: 1,
@@ -71,7 +71,8 @@ for (const on of [false, true, 'solana']) {
   process.env.HUNT_OFF = on ? '' : '1';
   V.chests(() => (on ? { n: 37, of: 40 } : null));
   V.bots(() => (on ? { tokens: 30705, looks: 50194, from: 1795739666458, large: { n: 50, from: 1778972400000 } } : null));
-  V.botsReal(() => on === 'solana');
+  V.botsReal(() => (on === 'solana' ? [501, 8453, 4663, 1] : on ? [8453, 4663, 1] : null));
+  V.botsSeen(() => (on ? { small: 4200, large: 50, ever: { n: 34000, from: 1795739666458 } } : null));
   V.sale(() =>
     on
       ? {
@@ -136,6 +137,7 @@ const FILES = [
   'thanks',
   'chartpro',
   'gifts',
+  'quests',
   'gifthint',
   'world/hunt',
   'world/open',

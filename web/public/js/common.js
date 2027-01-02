@@ -1034,6 +1034,13 @@
   // whether it left does it stop, with e.unsure: the pages then ask to look at the transactions first, and never sign a second one.
   const UNSURE =
     'The connection was lost while sending. This transaction may have left: look at the transactions on your wallet page before you try again.';
+  /** two refusals that nodes say in words that nobody understands. In both, nothing has left */
+  const plainly = (m) =>
+    /less than block base fee|max fee per gas|fee cap/i.test(m || '')
+      ? 'The network fee went up while you were signing. Nothing was sent: try again.'
+      : /replacement transaction|underpriced/i.test(m || '')
+        ? 'Another transaction of this wallet is still on its way. Nothing was sent: wait a moment, then try again.'
+        : m;
   async function broadcast(id, method, params, known, extra) {
     // extra: { xpay } = this transaction is the payment prepared by a tweet
     for (let n = 0; n < 5; n += 1) {
@@ -1062,7 +1069,7 @@
         j && (typeof j.error === 'string' ? { message: j.error } : j.error);
       if (e && e.code !== -32010) {
         if (n && known && /already|known|processed/i.test(e.message || '')) return known;
-        throw new Error(e.message || 'The network refused this transaction.');
+        throw new Error(plainly(e.message) || 'The network refused this transaction.');
       }
     }
     throw Object.assign(new Error(UNSURE), { unsure: true });
@@ -1136,7 +1143,7 @@
   };
 
   // what moves without end rests as long as nobody sees it (.is-away in site.css)
-  const MOVES = '.nw-strip,.nw-live,.tb-sight,.px-tape,.px-live,.ln-dot,.fo-dot,.gf-day';
+  const MOVES = '.nw-strip,.nw-live,.tb-count,.px-tape,.px-live,.ln-dot,.fo-dot,.gf-day';
   if (window.IntersectionObserver && document.querySelector(MOVES)) {
     const seen = new IntersectionObserver((l) => {
       for (const x of l) x.target.classList.toggle('is-away', !x.isIntersecting);

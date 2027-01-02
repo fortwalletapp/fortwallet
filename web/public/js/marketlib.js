@@ -160,7 +160,7 @@
     const t = raw('time', '', age(x.at));
     t.dateTime = new Date(x.at).toISOString();
     t.dataset.at = x.at;
-    t.title = new Date(x.at).toLocaleString();
+    t.title = new Date(x.at).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
     l2.append(t);
     if (x.px > 0) l2.append(' · ', raw('span', '', price(x.px)));
     const s = since(x);

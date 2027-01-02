@@ -248,6 +248,29 @@ function make({
     }),
   };
 }
+test('a market that somebody emptied: it is said first, its price is not repeated, and a curve that says nothing of its money is not empty', () => {
+  const p = (liquidity) => ({ priceUsd: '0.014', ...(liquidity ? { liquidity } : {}), pairAddress: 'p', dexId: 'pumpswap' });
+  assert.equal(sums([p({ usd: 0 })]).dry, true);
+  assert.equal(sums([p({ usd: 0 }), p({ usd: 9000 })]).dry, false);
+  assert.equal(sums([p(null)]).dry, false);
+  const gone = weigh(
+    base({
+      level: 'danger',
+      liq: 0,
+      born: NOW - 5 * 3_600_000,
+      notes: [['emptied'], ['young', 5]],
+      market: market({ liq: 0, dry: true, vol: 13.6e6, cap: 1.4e9, change: { h1: 633248, h6: 1, h24: 3293510 } }),
+      people: null,
+      taxed: false,
+      minted: false,
+    }),
+    NOW
+  );
+  assert.ok(gone.mark <= 5, String(gone.mark));
+  assert.equal(gone.notes[0][0], 'emptied');
+  assert.ok(!gone.notes.some(([k]) => k === 'rose'), 'nothing has risen');
+  assert.equal(verdict('danger', gone.mark), 'danger');
+});
 test('a name: our own token first, then the known coins, then the largest token of that name', async () => {
   const own = { address: OURS, chainId: 4663, symbol: 'FORT' };
   let { X } = make({ own });

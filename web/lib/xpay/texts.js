@@ -78,6 +78,7 @@ const FOUND = [
   ['closed', () => 'its code is hidden'],
   ['hidden-owner', () => 'it hides an owner'],
   ['no-market', () => 'no market found'],
+  ['emptied', () => 'its market was emptied, nobody can sell'],
   ['thin', (v) => `only $${Number(v).toLocaleString('en-US')} in its largest market`],
   ['young', (v) => `its market is ${v} h old`],
   ['blacklist', () => 'its owner can block sellers'],

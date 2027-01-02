@@ -27,6 +27,7 @@ const holds = (a) => `0x70a08231${low(a).slice(2).padStart(64, '0')}`;
 const word = (x) => (x && x.length >= 66 ? BigInt(x.slice(0, 66)) : null);
 const near = (a, b, k = 4) => a > 0 && b > 0 && a / b < k && b / a < k;
 
+/** dollars: a pool with less than this was emptied, and the price that is left in it means nothing */ const DRY = 50;
 function makePulse({
   call,
   chainById,
@@ -136,6 +137,7 @@ function makePulse({
       const money = s.money === 'usd' ? 1 : coin;
       let px = null;
       let liq = null;
+      let deep = null; /* the coin or the dollars of the pool, twice: what its tokens are said to be worth does not count */
       if (s.kind === 'v2') {
         const w = r[i];
         i += 1;
@@ -146,6 +148,7 @@ function makePulse({
           if (a > 0 && b > 0) {
             px = (b / 10 ** s.dq / (a / 10 ** s.dt)) * money;
             liq = 2 * (b / 10 ** s.dq) * money;
+            deep = liq;
           } else {
             px = null;
           }
@@ -158,7 +161,10 @@ function makePulse({
         if (sq) {
           const v = (Number(sq) / Q96) ** 2;
           px = (s.first ? v : 1 / v) * 10 ** (s.dt - s.dq) * money;
-          if (n && n[0] !== null && n[1] !== null) liq = (Number(n[0]) / 10 ** s.dt) * px + (Number(n[1]) / 10 ** s.dq) * money;
+          if (n && n[0] !== null && n[1] !== null) {
+            liq = (Number(n[0]) / 10 ** s.dt) * px + (Number(n[1]) / 10 ** s.dq) * money;
+            deep = 2 * (Number(n[1]) / 10 ** s.dq) * money;
+          }
         }
       }
       if (!(px > 0) || !Number.isFinite(px)) continue;
@@ -174,7 +180,7 @@ function makePulse({
           continue;
         }
       }
-      out.set(x.a, { usd: px, liq, at: t, sure: true /* written in the pool itself */ });
+      out.set(x.a, { usd: px, liq, at: t, sure: true /* written in the pool itself */, dry: deep !== null && deep < DRY });
     }
     return out;
   }
@@ -202,8 +208,12 @@ function makePulse({
     const j = await r.json();
     for (const a of ids) {
       const x = j && j[a];
-      if (x && Number(x.usdPrice) > 0)
-        out.set(a, { usd: Number(x.usdPrice), liq: Number(x.liquidity) > 0 ? Number(x.liquidity) : null, at: last });
+      if (!x) continue;
+      const liq = Number(x.liquidity);
+      const dry = x.liquidity !== undefined && x.liquidity !== null && Number.isFinite(liq) && liq < DRY;
+      /* Jupiter gives no price then, and says how little is left */ if (dry)
+        out.set(a, { usd: Number(x.usdPrice) || 0, liq: 0, at: last, dry });
+      else if (Number(x.usdPrice) > 0) out.set(a, { usd: Number(x.usdPrice), liq: liq > 0 ? liq : null, at: last });
     }
     return out;
   }

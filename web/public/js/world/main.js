@@ -194,9 +194,16 @@
     const u = new URL(href, location.origin);
     return u.origin === location.origin ? u.pathname + u.search + u.hash : null;
   };
-  function open(href, name, k = null, said = !!k) {
+  let shutting = 0;
+  /* a place that is closing must not hide the one that opens behind it, on a slow telephone */ function open(
+    href,
+    name,
+    k = null,
+    said = !!k
+  ) {
     const to = path(href);
     if (!to) return;
+    clearTimeout(shutting);
     if (!IN && /^\/(signup|login|app)/.test(to)) {
       location.href = to;
       return;
@@ -233,7 +240,7 @@
       S.stir(6);
       if (S.mode === 'look') S.fly({ r: Math.min(S.rig.r * 1.5, 210), el: Math.max(S.rig.el, 0.34) }, 1.5);
     }
-    setTimeout(() => {
+    shutting = setTimeout(() => {
       if (!root.classList.contains('has-panel')) {
         panel.hidden = true;
       }
@@ -433,7 +440,7 @@
         lines: [
           ...(b.usd ? [['Value', usd(b.usd)]] : []),
           ...(d.from ? [['From', d.from]] : []),
-          ...(d.at ? [['When', new Date(d.at).toLocaleString()]] : []),
+          ...(d.at ? [['When', new Date(d.at).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })]] : []),
         ],
         acts: [['See it in the history', '/app/history', true]],
       });

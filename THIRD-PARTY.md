@@ -20,6 +20,7 @@
 | The horse, the sports car and the helicopter | `web/public/ride/` | CC0 and CC BY 4.0, with the names of their authors: `web/public/ride/LICENSE.txt` |
 | The chests | `web/public/chest/` | `web/public/chest/LICENSE.txt` |
 | The marks of the agents that one can connect, from [Lobe Icons](https://github.com/lobehub/lobe-icons) | `web/public/img/ai/` | MIT for the files. The marks belong to their owners, and none of them is a partner: `web/public/img/ai/LICENSE.txt` |
-| [pinocchio](https://github.com/anza-xyz/pinocchio) | crates.io; inside the Solana program | Apache-2.0 |
+| The marks of GitHub, Telegram and X, from [Octicons](https://github.com/primer/octicons) and [Simple Icons](https://github.com/simple-icons/simple-icons) | `web/public/img/links/` | MIT and CC0 for the files. The marks belong to their owners: `web/public/img/links/LICENSE.txt` |
+| [pinocchio](https://github.com/anza-xyz/pinocchio) | crates.io; inside the Solana programs | Apache-2.0 |
 
 The names and logos of tokens, networks, wallets and agents belong to their owners. They are shown only to identify each one.

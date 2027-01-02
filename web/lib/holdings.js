@@ -241,7 +241,10 @@ async function evm(chain, owner, { call, list = [], extra = [], scan = [], found
       ...(t.mine ? { mine: true } : {}),
     });
   }
-  return { assets, partial };
+  // the tokens that count (ours, those of the network, those that were here at the last look) and did not answer: they have not left, nobody knows
+  const before = new Set([...(pick || []), ...(held || [])]);
+  const missed = tokens.filter((t) => !balances.has(t.k) && (t.known || before.has(t.k))).map((t) => t.k);
+  return { assets, partial, missed };
 }
 
 async function sol(chain, owner, { call, list = [], extra = [], names = new Map() }) {

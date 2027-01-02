@@ -14,7 +14,7 @@ module.exports = ({ esc, NAV, on }) => {
     [
       'Solana',
       'Spare keys for each wallet, from the same 12 words and with the same address',
-      'By 31 March 2027',
+      'First part by 31 March 2027, second by the end of 2027',
       'https://www.anza.xyz/blog/solanas-post-quantum-path-in-the-ai-era',
     ],
     [

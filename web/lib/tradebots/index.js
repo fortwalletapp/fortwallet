@@ -9,9 +9,9 @@
 const crypto = require('node:crypto');
 const L = require('../../public/js/tradebotlib');
 const { rootOf } = require('../wallets');
-const { makeEyes, toy } = require('./eyes');
+const { makeEyes, toy, order } = require('./eyes');
 const { WRAP } = require('./pulse');
-const { makeJudge } = require('./judge');
+const { makeJudge, LOOKS, YOUNG } = require('./judge');
 const P = require('../../public/js/tradepocket');
 const SEC = 1000;
 const { MIN, HOUR, DAY } = L;
@@ -25,12 +25,13 @@ const newId = (n = 16) => {
   return s;
 };
 const okId = (id) => /^[2-9A-HJ-NP-Za-km-z]{16}$|^house-(careful|balanced|bold)$/.test(String(id || ''));
-/** the coin of each network, asked with the others: it always has a price */ const WITNESS = {
-  ...WRAP,
-  501: 'So11111111111111111111111111111111111111112',
-};
+/** the coin of each network, asked with the others: it always has a price */ const { SOL } = P;
+const WITNESS = { ...WRAP, [SOL]: 'So11111111111111111111111111111111111111112' };
 const MANY = 12;
-/* bots of one account */ const WAIT = 1200;
+/* bots of one account */ const AGAIN = 6 * HOUR;
+/* a small token is judged once, then again after this long */ const WARM = MIN;
+/* how long its place is good for a purchase */ const FOLLOW = 20;
+/* percent: what becomes of those of a worse place is not asked */ const WAIT = 1200;
 /* a decision waits at least this long for its price */ const GONE = 20 * MIN;
 /* a token without a price for that long, while the others have one: nobody can sell it any more */ const clean = (s, n) =>
   String(s || '')
@@ -119,15 +120,16 @@ function mountTradebots(
     tidyMoves: db.prepare('DELETE FROM tbot_moves WHERE at < ?'),
     worth: db.prepare('INSERT OR REPLACE INTO tbot_worth (bot_id, at, usd) VALUES (?, ?, ?)'),
     curve: db.prepare('SELECT at, usd FROM tbot_worth WHERE bot_id = ? ORDER BY at'),
+    results: db.prepare("SELECT done_at at, got - usd usd FROM tbot_deals WHERE bot_id = ? AND state = 'done' ORDER BY done_at, id"),
     tidyWorth: db.prepare('DELETE FROM tbot_worth WHERE at < ? AND at % 86400000 != 0'),
     saw: db.prepare(
       'INSERT OR IGNORE INTO tbot_seen (chain_id, token, at, symbol, px, mark, place, grp, looks) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
     ),
     due: db.prepare(
-      'SELECT chain_id, token, at, px, m15, h1, h6, h24, top FROM tbot_seen WHERE at > ? AND h24 IS NULL ORDER BY at LIMIT 4000'
+      `SELECT chain_id, token, at, px, m15, h1, h6, h24, top FROM tbot_seen WHERE at > ? AND h24 IS NULL AND (place IS NULL OR place <= ${FOLLOW}) ORDER BY at LIMIT 4000`
     ),
     fate: db.prepare('UPDATE tbot_seen SET m15 = ?, h1 = ?, h6 = ?, h24 = ?, top = ? WHERE chain_id = ? AND token = ? AND at = ?'),
-    tidySeen: db.prepare('DELETE FROM tbot_seen WHERE at < ?'),
+    tidySeen: db.prepare(`DELETE FROM tbot_seen WHERE at < ? OR (at < ? AND place > ${FOLLOW})`),
   };
   db.exec('CREATE TABLE IF NOT EXISTS tbot_set ( k TEXT PRIMARY KEY, v TEXT NOT NULL )');
   /** the owner of the site can hold back every purchase with real money: sales go on */ let brake =
@@ -146,6 +148,35 @@ function mountTradebots(
     return true;
   };
   const on = env.TOKEN_BOTS !== '0';
+  // ---------------- how many tokens were ever looked at ----------------
+  // Those of the past first: the tokens that our rules learned on, or the count of everything that the program which collected them looked at before this site (TOKEN_BOTS_SCANNED={"n":..,"from":..,"to":..}).
+  // Then ours, each one once. A token of Solana or Robinhood Chain that existed before the end of that past may be in it already: it is not counted again. So the number is never too large.
+  const before = (() => {
+    const a = past && past.about ? { n: past.about.tokens, from: past.about.from, to: past.about.to } : { n: 0, from: null, to: 0 };
+    try {
+      const x = JSON.parse(env.TOKEN_BOTS_SCANNED || 'null');
+      if (x && Number.isInteger(x.n) && x.n >= a.n && x.from > 1.6e12 && x.to >= x.from && x.to <= now() + DAY)
+        return { n: x.n, from: Math.min(x.from, a.from || x.from), to: Math.max(x.to, a.to) };
+    } catch {
+      /* unreadable: what we learned on, then */
+    }
+    return a;
+  })();
+  db.exec('CREATE TABLE IF NOT EXISTS tbot_known ( k INTEGER PRIMARY KEY, t INTEGER NOT NULL )');
+  db.prepare('DELETE FROM tbot_known WHERE t > 0 AND t <= ?').run(before.to);
+  const met = new Set();
+  const know = db.prepare('INSERT OR IGNORE INTO tbot_known (k, t) VALUES (?, ?)');
+  let extra = db.prepare('SELECT COUNT(*) n FROM tbot_known').get().n;
+  function count(r) {
+    const k = `${r.c}|${r.a}`;
+    if (met.has(k)) return;
+    if (met.size > 60_000) met.clear();
+    met.add(k);
+    const old = r.c === SOL || r.c === 4663;
+    if (old && !(r.born > before.to)) return;
+    const n = Number.parseInt(crypto.createHash('sha1').update(k).digest('hex').slice(0, 13), 16);
+    extra += Number(know.run(n, old ? now() : 0).changes);
+  }
 
   // ---------------- the bots that run, in memory: the database has the same, always written first ----------------
   const bots = new Map();
@@ -219,14 +250,24 @@ function mountTradebots(
         q.add.run(id, null, null, kind, 0, kind, JSON.stringify(L.first(kind)), L.PAPER, L.PAPER, 0, now(), now());
     }
     for (const r of q.all.all()) load(r);
+    if (real)
+      db.exec(
+        "UPDATE tbot_sent SET state = 'sent', done_at = NULL WHERE kind = 'buy' AND state = 'done' AND deal_id IN (SELECT id FROM tbot_deals WHERE state = 'wait')"
+      );
+    /* the site stopped between two lines: a purchase was seen, and its deal not written. It is read again */ const away = new Set(
+      real ? real.flying().map((x) => x.deal_id) : []
+    );
     for (const d of q.live.all()) {
       const b = bots.get(d.bot_id);
       if (!b) continue;
-      if (d.state === 'wait' && b.mode === 'real' && real && real.flying().some((x) => x.deal_id === d.id)) {
+      if (b.mode === 'real' && away.has(d.id)) {
         b.deals.set(d.id, { ...dealOf(d), flying: true });
         continue;
       }
-      /* real: it may have happened while we were away. settle() says it */ if (d.state === 'wait' && b.mode === 'real') {
+      /* real: a purchase or a sale was on its way, and may have happened while we were away. settle() says it, and nothing is asked again before */ if (
+        d.state === 'wait' &&
+        b.mode === 'real'
+      ) {
         q.miss.run('restart', now(), d.id);
         continue;
       }
@@ -244,17 +285,48 @@ function mountTradebots(
       } else b.deals.set(d.id, dealOf(d));
     }
   }
-  /** the marks of the last day come back after a restart: without them nobody is the best of anything */ function recall() {
+  /** the place of each small token, given once: at its first look, then again after six hours. { at, rank } */ const placed = new Map();
+  /** the marks of the last day come back after a restart: without them nobody is the best of anything. A line from before the newborns were set apart says its age: it goes among them */
+  function recall() {
     for (const x of db
       .prepare(
-        'SELECT chain_id c, token a, mark m, grp g, at FROM tbot_seen WHERE at > ? AND mark IS NOT NULL AND grp IS NOT NULL ORDER BY at'
+        'SELECT chain_id c, token a, mark m, grp g, place p, looks l, at FROM tbot_seen WHERE at > ? AND mark IS NOT NULL AND grp IS NOT NULL ORDER BY at'
       )
-      .all(now() - DAY))
-      judge.note(K(x.c, x.a), x.g, x.m, x.at);
+      .all(now() - DAY)) {
+      let { g } = x;
+      if (!/:n$/.test(g)) {
+        try {
+          const age = JSON.parse(x.l)[LOOKS.indexOf('age')];
+          if (age !== null && 10 ** age - 1 < YOUNG / MIN) g += ':n';
+        } catch {
+          /* without its looks */
+        }
+      }
+      judge.note(K(x.c, x.a), g, x.m, x.at);
+      if (now() - x.at < AGAIN) placed.set(K(x.c, x.a), { at: x.at, rank: x.p });
+    }
+  }
+  /** Our three bots, and the tests of the members who kept the rules that we proposed, follow the new ones. Their record goes on, and their story says it. Nobody's own rules are touched, nor a bot with real money */
+  const OLD = { balanced: { pick: 1, liqMin: 15e3, ageMax: 0 }, bold: { pick: 2, liqMin: 10e3, ageMax: 0 } };
+  function renew() {
+    if (db.prepare("SELECT v FROM tbot_set WHERE k = 'rules'").get()) return;
+    db.prepare("INSERT INTO tbot_set (k, v) VALUES ('rules', '2')").run();
+    for (const b of bots.values()) {
+      const was = OLD[b.kind];
+      if (!was || b.mode !== 'test' || b.state === 'gone') continue;
+      const { tz, ...o } = b.o;
+      const then = { ...L.first(b.kind), ...was };
+      if (Object.keys(then).some((k) => JSON.stringify(then[k]) !== JSON.stringify(o[k]))) continue;
+      const next = L.first(b.kind);
+      b.o = { ...next, tz };
+      db.prepare('UPDATE tbots SET opts = ? WHERE id = ?').run(JSON.stringify(next), b.id);
+      q.move.run(b.id, null, 'rules', null, null, null, null, null, null, now());
+    }
   }
   if (on) {
     begin();
     recall();
+    renew();
   }
   const both = (f) => {
     db.exec('BEGIN');
@@ -288,6 +360,10 @@ function mountTradebots(
     if (t.length > 40) t.length = 40;
   };
   const isReal = (b) => b.mode === 'real';
+  /** its owner stopped all its pockets: it is switched on, and can do nothing */ const halted = (b) => {
+    const l = real.of(b.id).filter((p) => p.state === 'open' && p.known);
+    return l.length > 0 && l.every((p) => p.stopped);
+  };
   const valueOf = (d) => L.sell({ n: d.left, px: d.last ?? d.px, liq: d.liq || 1000, tax: d.tax }).usd;
   const worthOf = (b) =>
     (isReal(b) ? (real ? real.cash(b.id) : 0) : b.cash) +
@@ -342,23 +418,42 @@ function mountTradebots(
       looking -= 1;
     }
   }
+  /** a token of Solana that is traded somewhere else than at pump.fun: a pocket cannot go there */ const elsewhere = (r) =>
+    !!(r.pool && r.pool.dex) && !/^pump/.test(r.pool.dex);
+  /** Is it time for its look? A newborn has to be a minute old, and traded enough to say something: this is when those of the past were looked at. An older one, as soon as its last five minutes are known */
+  const ripe = (r, m, t) => (judge.young && judge.young(r, t) ? t - r.born >= MIN && m > -1 : !!(r.tx && r.tx.m5));
   /** one line of the market: its mark, its place, then each bot says what it thinks of it */
   async function weigh(r, kind) {
     if (!toy(r) || !(r.usd > 0)) return;
+    count(r);
     const t = now();
     const large = kind === 'large';
     const m = large ? judge.dip(r) : judge.mark(r);
     if (!Number.isFinite(m)) return;
-    const g = judge.group(r, large);
-    judge.note(K(r.c, r.a), g, m, t);
-    const rank = judge.rank(m, g);
+    const k = K(r.c, r.a);
+    let rank = null;
+    let seen = null; /* its group, when this is its look */
+    if (large) {
+      judge.note(k, 'large', m, t);
+      rank = judge.rank(m, 'large');
+    } else {
+      const s = placed.get(k);
+      if (s && t - s.at < AGAIN) rank = t - s.at < WARM ? s.rank : null; /* its place was given, and is good for a minute */
+      else if (ripe(r, m, t)) {
+        seen = judge.group(r, false, t);
+        judge.note(k, seen, m, t);
+        rank = judge.rank(m, seen);
+        if (placed.size > 60_000) for (const [x, y] of placed) if (t - y.at >= AGAIN) placed.delete(x);
+        placed.set(k, { at: t, rank });
+      }
+    }
     const line = { ...r, m, rank };
-    r.place = rank;
-    remember(line, m, rank, large ? null : g);
+    if (rank !== null) r.place = rank;
+    if (seen) remember(line, m, rank, seen);
     const want = [];
     for (const b of bots.values()) {
       if (b.state !== 'on' || (b.kind === 'careful') !== large || (brake && isReal(b))) continue;
-      const no = L.refuse(b.o, line, t, b.kind, true);
+      const no = L.refuse(b.o, line, t, b.kind, true) || (r.c === SOL && isReal(b) && elsewhere(r) ? 'pump' : null);
       if (no) {
         if (rank !== null && rank <= b.o.pick * 2 && !['nets', 'pick', 'asleep'].includes(no)) think(b, line, no);
         continue;
@@ -579,9 +674,11 @@ function mountTradebots(
         ? n < 5
           ? 250
           : 5 * SEC
-        : ['TransferFailed', 'refused', 'OtherPool', 'BadAmount', 'BadWay'].includes(why)
-          ? Math.min(30 * MIN, 10 * SEC * 2 ** n)
-          : 15 * SEC;
+        : why === 'moving'
+          ? 3 * SEC
+          : ['TransferFailed', 'refused', 'OtherPool', 'BadAmount', 'BadWay', 'pump', 'way'].includes(why)
+            ? Math.min(30 * MIN, 10 * SEC * 2 ** n)
+            : 15 * SEC;
   async function leave(b, d, list) {
     if (d.busy || d.flying || now() < d.next) return;
     d.busy = true;
@@ -601,7 +698,7 @@ function mountTradebots(
       d.tries += 1;
       d.next = now() + pause(e.why, d.tries);
       d.trouble = e.why || 'refused';
-      if (d.tries === 4 && ['TransferFailed', 'refused', 'OtherPool'].includes(e.why))
+      if (d.tries === 4 && ['TransferFailed', 'refused', 'OtherPool', 'pump'].includes(e.why))
         real.warn(real.at(b.id, d.c), 'stuck', { symbol: d.s });
     } finally {
       d.busy = false;
@@ -632,7 +729,7 @@ function mountTradebots(
         const b = bots.get(s.bot_id);
         const d = b && b.deals.get(s.deal_id);
         if (d && d.busy) continue;
-        const x = await real.settle(s).catch((e) => {
+        const x = await real.settle(s, d).catch((e) => {
           log('settle', e.message);
           return null;
         });
@@ -665,7 +762,7 @@ function mountTradebots(
               continue;
             }
             const mine = [...b.deals.values()].filter((d) => d.c === p.c && d.state === 'open');
-            if (p.busy || now() - p.at < (mine.length ? 45 : 180) * SEC) continue;
+            if (real.away(p) || now() - p.at < (mine.length ? 45 : 180) * SEC) continue;
             const r = await real
               .refresh(
                 p,
@@ -675,7 +772,7 @@ function mountTradebots(
                 log('pocket', e.message);
                 return null;
               });
-            if (r)
+            if (r && !real.away(p))
               mine.forEach((d, i) => {
                 if (!d.busy && !d.flying) found(b, d, r.held[i]);
               });
@@ -887,6 +984,30 @@ function mountTradebots(
     }
     return near(e.other, p.usd, 1.35) ? yes() : false;
   }
+  /** A pool that somebody emptied still shows a price: a few tokens are left in it and no coin, and their ratio says anything. On 2 January 2027 a token whose pool had lost its 78,000 dollars was "worth" five thousand
+   *  times more, for two sources at once, and three bots of ours "won" 195,000 %. So the money of the pool speaks before its price: read empty twice, twenty seconds apart, it is lost, and nobody can sell there any more */
+  const dry = new Map(); /* network and token -> when its pool was first seen empty */
+  function emptied(c, a, l) {
+    const k = K(c, a);
+    const t = now();
+    if (!dry.has(k)) {
+      if (dry.size > 2000) dry.clear();
+      dry.set(k, t);
+    }
+    const sure = t - dry.get(k) >= 20 * SEC;
+    for (const [b, d] of l) {
+      if (!b.deals.has(d.id)) continue;
+      d.near = t;
+      if (d.state === 'wait') {
+        if (!isReal(b)) undo(b, d, 'quiet');
+      } else if (sure && d.state === 'open') {
+        d.last = 0;
+        if (isReal(b) && t - dry.get(k) < DAY) {
+          if (!d.flying) void leave(b, d, [{ part: 1, why: 'drop' }]);
+        } else sold(b, d, d.left, 0, 'gone');
+      }
+    }
+  }
   async function pulseOf(c, m) {
     if (busy.has(c)) return;
     busy.add(c);
@@ -913,13 +1034,23 @@ function mountTradebots(
             const h = hs.get(x.a);
             const p = got.get(x.a);
             if (h && h.usd > 0)
-              got.set(x.a, p ? { ...p, liq: h.deep || h.liq, from: 'list' } : { usd: h.usd, liq: h.deep || h.liq, at, from: 'list' });
+              got.set(
+                x.a,
+                p
+                  ? { ...p, liq: h.deep || h.liq, from: 'list', dry: p.dry || h.dry }
+                  : { usd: h.usd, liq: h.deep || h.liq, at, from: 'list', dry: h.dry }
+              );
             else if (!p) got.set(x.a, null);
           }
         }
       }
       for (const [a, l] of m) {
         const p = got.get(a);
+        if (p && p.dry) {
+          emptied(c, a, l);
+          continue;
+        }
+        if (p) dry.delete(K(c, a));
         const odd = !!p && !(await believe(c, a, p, l[0][1].last || l[0][1].px));
         for (const [b, d] of l) {
           if (!b.deals.has(d.id)) continue;
@@ -943,17 +1074,44 @@ function mountTradebots(
       busy.delete(c);
     }
   }
-  const watch = () => Promise.all([...held()].map(([c, m]) => pulseOf(c, m)));
+  /** What is held with real money on Solana: its price is read on the blockchain itself, in the curve or the pool of pump.fun, every second. The list of the others is two seconds late at least */
+  const sharp = new Map();
+  /* token -> when it was read there */ let reading = false;
+  async function pulseOwn(m) {
+    if (reading) return;
+    reading = true;
+    try {
+      const at = now();
+      const got = await real.prices([...m.keys()]).catch((e) => {
+        log('pulse', SOL, e.message);
+        return new Map();
+      });
+      for (const [a, p] of got) {
+        sharp.set(a, at);
+        for (const [b, d] of m.get(a)) if (b.deals.has(d.id)) await step(b, d, { ...p, at, from: 'pool' });
+      }
+      if (sharp.size > 2000) sharp.clear();
+    } finally {
+      reading = false;
+    }
+  }
+  const watch = () => {
+    const all = held();
+    const s = all.get(SOL);
+    const own = real && real.sol && s ? new Map([...s].filter(([, l]) => l.some(([b]) => isReal(b)))) : null;
+    if (own) for (const a of own.keys()) if (now() - (sharp.get(a) || 0) < 5 * SEC) s.delete(a);
+    return Promise.all([...(own && own.size ? [pulseOwn(own)] : []), ...[...all].filter(([, m]) => m.size).map(([c, m]) => pulseOf(c, m))]);
+  };
 
   // ---------------- what became of what was seen: the model learns from it later ----------------
-  const kept = new Map();
-  function remember(r, m, rank, g) {
-    if (!g || !judge.looks) return;
-    const k = K(r.c, r.a);
+  /** each look is kept with what the token became: a better rule can be looked for later (tools/bots-looks.js) */ function remember(
+    r,
+    m,
+    rank,
+    g
+  ) {
+    if (!judge.looks) return;
     const t = now();
-    if (t - (kept.get(k) || 0) < 6 * HOUR) return;
-    if (kept.size > 20_000) kept.clear();
-    kept.set(k, t);
     q.saw.run(
       r.c,
       r.a,
@@ -988,7 +1146,7 @@ function mountTradebots(
         if (!hs || !hs.size) continue;
         for (const x of part) {
           const h = hs.get(x.token);
-          const g = h && h.usd > 0 && x.px > 0 ? L.round((h.usd / x.px - 1) * 100, 5) : -100;
+          const g = h && h.usd > 0 && !h.dry && x.px > 0 ? L.round((h.usd / x.px - 1) * 100, 5) : -100;
           const a = t - x.at;
           q.fate.run(
             x.m15 ?? g,
@@ -1011,7 +1169,7 @@ function mountTradebots(
     if (scanning) return;
     scanning = true;
     try {
-      const l = eyes.mine();
+      const l = order(eyes.mine());
       if (!l.length) return;
       const c = l[turn % l.length];
       turn += 1;
@@ -1054,10 +1212,10 @@ function mountTradebots(
   };
   function hour() {
     const h = Math.floor(now() / HOUR) * HOUR;
-    for (const b of bots.values()) if (b.state !== 'gone') q.worth.run(b.id, h, L.round(worthOf(b), 10));
+    for (const b of bots.values()) if (b.state !== 'gone' && !isReal(b)) q.worth.run(b.id, h, L.round(worthOf(b), 10));
     q.tidyWorth.run(now() - 45 * DAY);
     q.tidyMoves.run(now() - 120 * DAY);
-    q.tidySeen.run(now() - 60 * DAY);
+    q.tidySeen.run(now() - 60 * DAY, now() - 2 * DAY);
     eyes.tidy();
   }
   const pace = () => (feeds.hasKey && feeds.hasKey() ? Math.max(700, 9000 / (feeds.plan ? feeds.plan() : 5)) : 7000);
@@ -1084,6 +1242,7 @@ function mountTradebots(
       look: b.look,
       mode: b.mode,
       state: b.state,
+      ...(isReal(b) && real && b.state === 'on' && halted(b) ? { halted: true } : {}),
       at: b.at,
       since: b.since,
       put: b.put,
@@ -1147,14 +1306,28 @@ function mountTradebots(
     end: d.done_at,
     place: d.place,
   });
-  const thin = (l, n = 240) => (l.length <= n ? l : l.filter((_, i) => i % Math.ceil(l.length / n) === 0 || i === l.length - 1));
+  const thin = (l, n = 240) =>
+    l.length <= n
+      ? l
+      : l.filter(
+          (_, i) => i % Math.ceil(l.length / n) === 0 || i === l.length - 1
+        ); /** The line of a bot since its first day. With pretend money: what it is worth, hour after hour. With real money: what its trades won or lost, one after the other, because money that its owner puts in or takes back is neither a gain nor a loss */
+  function lineOf(b) {
+    if (!isReal(b)) return [...thin(q.curve.all(b.id)).map((x) => [x.at, x.usd]), [now(), L.round(worthOf(b), 8)]];
+    let sum = 0;
+    const l = q.results.all(b.id).map((x) => {
+      sum += x.usd;
+      return [x.at, L.round(sum, 8)];
+    });
+    return [[Math.min(b.since || b.at, l.length ? l[0][0] : now()), 0], ...thin(l), [now(), L.round(gainsOf(b), 8)]];
+  }
   const full = (b) => ({
     ...short(b),
     opts: b.o,
     list: [...b.deals.values()].map(dealLine).sort((x, y) => y.at - x.at),
     past: q.recent.all(b.id, 60).map(doneLine),
     sum: q.sum.get(b.id),
-    curve: [...thin(q.curve.all(b.id)).map((x) => [x.at, x.usd]), [now(), L.round(worthOf(b), 8)]],
+    curve: lineOf(b),
     moves: q.moves.all(b.id, 30).map(moveLine),
     thoughts: b.thoughts.slice(0, 25).map(({ k, ...x }) => ({ ...x, net: keyOf(x.c) })),
     ...(isReal(b)
@@ -1169,13 +1342,23 @@ function mountTradebots(
         }
       : {}),
   });
+  /** those that were new to us in the last 24 hours, written in the database: a restart forgets none of them */ let fresh = {
+    at: 0,
+    n: 0,
+  };
+  const today = () => {
+    if (now() - fresh.at > MIN || fresh.at > now())
+      fresh = { at: now(), n: db.prepare('SELECT COUNT(*) n FROM tbot_known WHERE t > ?').get(now() - DAY).n };
+    return fresh.n;
+  };
   const sight = () => ({
-    small: judge.seen('small'),
+    small: Math.max(judge.seen('small'), today()),
     large: judge.seen('large'),
     from: eyes.state.from,
     at: eyes.state.at,
     nets: eyes.mine().map(keyOf),
     learned: past ? past.about : null,
+    ever: { n: before.n + extra, from: before.from || (db.prepare('SELECT MIN(at) t FROM tbots').get() || {}).t || now() },
   });
   const ofMine = (req) => [...bots.values()].filter((b) => b.user === rootOf(req.user) && b.state !== 'gone');
   const find = (req, res) => {
@@ -1285,13 +1468,14 @@ function mountTradebots(
             proofs: f.proofs,
             pockets: f.pockets
               .filter((x) => x.state === 'open')
-              .map(({ chainId, net, name, symbol, explorer, address, coin, usd }) => ({
+              .map(({ chainId, net, name, symbol, explorer, address, money, coin, usd }) => ({
                 chainId,
                 net,
                 name,
                 symbol,
                 explorer,
                 address,
+                money,
                 coin,
                 usd,
               })),
@@ -1379,6 +1563,9 @@ function mountTradebots(
     return p;
   };
   const noWallet = 'Choose a wallet with an Ethereum-type address at the top of the page.';
+  const noSol = 'Choose a wallet with a Solana address at the top of the page.';
+  const ownersOf = (req) => ({ evm: req.user.address || null, sol: req.user.sol_address || null });
+  const lacks = (o, ids) => (ids.includes(SOL) && !o.sol ? noSol : ids.some((id) => id !== SOL) && !o.evm ? noWallet : null);
   app.get('/api/bots/real', needUser, async (req, res) => {
     if (!pass('read', req, res)) return undefined;
     const me = rootOf(req.user);
@@ -1390,6 +1577,7 @@ function mountTradebots(
       ticket: t && t.has(me, 'bot') ? (t.gift(me, 'bot') ? 'free' : 'paid') : null,
       risk: realOn() && real.risk(me),
       owner: req.user.address || null,
+      sol: req.user.sol_address || null,
       admin: isAdmin(req.account),
       brake,
     });
@@ -1404,10 +1592,11 @@ function mountTradebots(
     if (!realOn()) return fail(res, 503, 'Real money is not open on this site.');
     if (brake) return fail(res, 503, 'Real money is held back for the moment: no new pocket, and no purchase. Sales go on.');
     if (isReal(b)) return fail(res, 409, 'This bot has real money already.');
-    if (!req.user.address) return fail(res, 400, noWallet);
     if (x.risk !== true) return fail(res, 400, 'Read the risks and accept them first.');
     const ids = [...new Set([x.nets].flat().map(Number))].filter((id) => real.on().includes(id));
     if (!ids.length) return wrong(res, 'nets');
+    const owners = ownersOf(req);
+    if (lacks(owners, ids)) return fail(res, 400, lacks(owners, ids));
     if (ofMine(req).length >= MANY) return fail(res, 409, 'You have twelve bots already. Remove one first.');
     const { tz, ...o } = b.o;
     const c = L.check(b.kind, { ...o, nets: ids });
@@ -1421,7 +1610,7 @@ function mountTradebots(
         q.mode.run('real', 'draft', id);
       });
       real.sign(me);
-      real.draft(id, req.user.address, ids);
+      real.draft(id, owners, ids);
     } catch (e) {
       if (t) t.back(me, 'bot', id);
       throw e;
@@ -1435,8 +1624,13 @@ function mountTradebots(
     if (!b) return undefined;
     const id = Number((req.body || {}).chainId);
     if (!isReal(b) || !realOn() || !real.on().includes(id)) return wrong(res, 'nets');
-    const first = real.of(b.id)[0];
-    if (!real.at(b.id, id)) real.draft(b.id, first ? first.owner : req.user.address, [id]);
+    const own = ownersOf(req);
+    const first = real.of(b.id).find((p) => p.c !== SOL);
+    if (first) own.evm = first.owner;
+    /* all its pockets belong to the same wallet */ if (!real.at(b.id, id)) {
+      if (lacks(own, [id])) return fail(res, 400, lacks(own, [id]));
+      real.draft(b.id, own, [id]);
+    }
     return res.json({ bot: full(b) });
   });
   /** the page sent the transaction that opens a pocket */
@@ -1447,9 +1641,11 @@ function mountTradebots(
     const p = pocketOf(req, res, b);
     if (!p) return undefined;
     const hash = (req.body || {}).hash;
-    if (!/^0x[0-9a-fA-F]{64}$/.test(String(hash || ''))) return fail(res, 400, 'Not a transaction.');
+    if (!real.okHash(p.c, hash)) return fail(res, 400, 'Not a transaction.');
+    const was = p.state;
     const ok = await real.arrive(p, hash).catch(() => false);
     if (ok) {
+      if (was === 'closed') say(b, 'opened', { id: null, c: p.c, a: null, s: null });
       if (!b.o.nets.includes(p.c)) {
         b.o.nets = L.NETS.filter((n) => b.o.nets.includes(n) || n === p.c);
         const { tz, ...o } = b.o;
@@ -1468,8 +1664,8 @@ function mountTradebots(
     const p = pocketOf(req, res, b);
     if (!p) return undefined;
     const x = req.body || {};
-    if (!TOLD.has(x.what) || !/^0x[0-9a-fA-F]{64}$/.test(String(x.hash || ''))) return fail(res, 400, 'Not a transaction.');
-    const r = await real.hands.wait(p.c, x.hash, 30);
+    if (!TOLD.has(x.what) || !real.okHash(p.c, x.hash)) return fail(res, 400, 'Not a transaction.');
+    const r = await real.wait(p.c, x.hash, 30);
     if (!r) return res.json({ ok: false, bot: full(b) });
     const mine = [...b.deals.values()].filter((d) => d.c === p.c && d.state === 'open');
     const s = await real
@@ -1478,7 +1674,7 @@ function mountTradebots(
         mine.map((d) => d.a)
       )
       .catch(() => null);
-    if (s)
+    if (s && !real.away(p))
       mine.forEach((d, i) => {
         if (!d.busy && !d.flying) found(b, d, s.held[i]);
       });
@@ -1552,9 +1748,9 @@ function mountTradebots(
     if (isReal(b) && real) {
       const l = real.of(b.id).filter((p) => p.state === 'open');
       for (const p of l) await real.refresh(p).catch(() => {});
-      if (l.some((p) => real.usd(p.coin, p.px) > 0.5) || [...b.deals.values()].some((d) => d.state === 'wait' || valueOf(d) > 0.5))
+      if (l.some((p) => real.usd(p.coin, p) > 0.5) || [...b.deals.values()].some((d) => d.state === 'wait' || valueOf(d) > 0.5))
         return fail(res, 409, 'There is still money in its pocket. Take it back first.');
-      for (const p of l) await real.sweep(p).catch((e) => log('sweep', e.message));
+      for (const p of real.of(b.id)) if (p.state !== 'draft') await real.sweep(p).catch((e) => log('sweep', e.message));
       /* what was left for the network fees goes back to its owner */ if (b.state === 'draft') giveBack(b);
       real.forget(b.id);
     }
@@ -1577,11 +1773,23 @@ function mountTradebots(
     if (!past || !past.about) return res.json({ none: true });
     return res.json(await past.play(String(x.kind), c.opts));
   });
+  /** the three bots of the house, in a few numbers, for the public group (lib/herald.js) */ const brief = () => ({
+    list: L.KINDS.map((k) => bots.get(`house-${k}`))
+      .filter(Boolean)
+      .map((b) => {
+        const s = short(b);
+        return { kind: s.kind, pct: s.pct };
+      }),
+    sight: sight(),
+  });
   return {
     on,
     real,
     settle,
     realOn,
+    sight,
+    brief,
+    realNets: () => (realOn() ? real.on() : []),
     about: past ? past.about : null,
     tick,
     scan,

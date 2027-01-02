@@ -65,6 +65,7 @@
     'not-open': (v) => `It is not open yet: nobody can buy it before ${soon(v)}.`,
     'small-part': (v) => `Until ${soon(v.until)}, a wallet that buys cannot hold more than ${v.most}% of it.`,
     'no-market': () => 'We found no market for it: you may never find a buyer.',
+    emptied: () => 'Its market was emptied. No money is left in it, so nobody can sell.',
     elsewhere: () => 'It trades on large exchanges, not in the markets that we read.',
     'no-market-news': () => 'We could not read its market this time.',
     thin: (v) => `There is only ${big(v)} in its largest market: a small sale crashes the price.`,
@@ -135,8 +136,8 @@
     const w = r.world;
     const p = r.people;
     const box = $('#ck-now');
-    const v = (m && m.usd) || (w && w.usd);
-    box.hidden = !v;
+    const v = (m && !m.dry && m.usd) || (w && w.usd);
+    /* the price that is left in an emptied market says anything */ box.hidden = !v;
     if (v) {
       const h = m && m.change && m.change.h24 !== null ? m.change.h24 : w ? w.change.h24 : null;
       $('#ck-price').textContent = price(v);
@@ -152,8 +153,8 @@
     const put = (k, x) => {
       if (x) l.push([k, x]);
     };
-    put('Market cap', (w && w.cap && big(w.cap)) || (m && m.cap && big(m.cap)));
-    put('Money in its markets', m && m.liq ? big(m.liq) : r.liq ? big(r.liq) : '');
+    put('Market cap', (w && w.cap && big(w.cap)) || (m && !m.dry && m.cap && big(m.cap)));
+    put('Money in its markets', m && m.dry ? '$0' : m && m.liq ? big(m.liq) : r.liq ? big(r.liq) : '');
     put('Traded in 24 hours', (w && w.vol && big(w.vol)) || (m && big(m.vol || 0)));
     put('Purchases / sales', m && (m.buys || m.sells) ? `${count(m.buys)} / ${count(m.sells)}` : '');
     put('Wallets that hold it', p && p.count ? count(p.count) : '');

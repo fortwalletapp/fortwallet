@@ -263,7 +263,7 @@
       });
     const muted = () =>
       me.mutedUntil > Date.now()
-        ? `Fort Guard muted you until ${new Date(me.mutedUntil).toLocaleString()} after several removed messages. You can still read the chat.`
+        ? `Fort Guard muted you until ${new Date(me.mutedUntil).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })} after several removed messages. You can still read the chat.`
         : '';
 
     // ---------------- what one writes ----------------

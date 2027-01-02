@@ -72,9 +72,9 @@ function makeHands({
         .update(`fort-wallet token bot|${bot}|${no}`)
         .digest('hex')}`
     );
-  const read = async (id, to, fn, args = [], from = undefined) => {
+  const read = async (id, to, fn, args = [], from = undefined, tag = 'latest') => {
     try {
-      const r = await ask(id, 'eth_call', [{ ...(from ? { from } : {}), to, data: I.encodeFunctionData(fn, args) }, 'latest']);
+      const r = await ask(id, 'eth_call', [{ ...(from ? { from } : {}), to, data: I.encodeFunctionData(fn, args) }, tag]);
       const d = I.decodeFunctionResult(fn, r);
       return d.length === 1 ? d[0] : d;
     } catch (e) {
@@ -83,10 +83,21 @@ function makeHands({
       throw e.rpc && !e.transport ? stop('refused', { detail: e.message }) : stop('silent', { detail: e.message });
     }
   };
-  /** what a pocket says of itself. { owner, bot, until, stopped, each, day, fee, spent, coin, held: [..] } */
+  /** what a pocket says of itself, in a block whose number is known: an answer from before our last trade is then recognised. { owner, bot, until, stopped, each, day, fee, spent, coin, held: [..], slot } */
   async function look(id, pocket, tokens = []) {
-    const r = await read(id, pocket, 'look', [tokens]);
+    const slot = Number(
+      await ask(id, 'eth_blockNumber', []).catch((e) => {
+        throw stop('silent', { detail: e.message });
+      })
+    );
+    const see = () => read(id, pocket, 'look', [tokens], undefined, `0x${slot.toString(16)}`);
+    const r = await see().catch(async (e) => {
+      if (e.why !== 'refused') throw e;
+      await nap(600);
+      /* this node may not have that block yet */ return see();
+    });
     return {
+      slot,
       owner: low(r.owner_),
       bot: low(r.bot_),
       until: Number(r.until_),
@@ -194,6 +205,13 @@ function makeHands({
       await nap(each);
     }
   }
+  /** Is it sure that this trade did not happen, and never will? Its last second is behind the network itself, which has no receipt of it. Throws when nobody answers: silence is not a no.
+   *  at: when it was signed */
+  async function over(id, hash, { at }) {
+    const b = await ask(id, 'eth_getBlockByNumber', ['latest', false]);
+    if (!b || Number(b.timestamp) * SEC <= at + (LIFE + 30) * SEC) return false;
+    return !(await ask(id, 'eth_getTransactionReceipt', [hash], 6000));
+  }
   /** what a trade did, read in its receipt: { ok, token, paid or amount, got, fee, gas: what the wallet of the bot paid } */
   function result(r, pocket) {
     const spent = BigInt(r.gasUsed || 0) * BigInt(r.effectiveGasPrice || 0) + BigInt(r.l1Fee || 0);
@@ -203,9 +221,27 @@ function makeHands({
       try {
         const e = I.parseLog(l);
         if (e && e.name === 'Bought')
-          return { ok, kind: 'buy', token: low(e.args.token), paid: e.args.paid, got: e.args.got, fee: e.args.fee, gas: spent };
+          return {
+            ok,
+            kind: 'buy',
+            token: low(e.args.token),
+            paid: e.args.paid,
+            got: e.args.got,
+            fee: e.args.fee,
+            gas: spent,
+            slot: Number(r.blockNumber),
+          };
         if (e && e.name === 'Sold')
-          return { ok, kind: 'sell', token: low(e.args.token), amount: e.args.amount, got: e.args.got, fee: e.args.fee, gas: spent };
+          return {
+            ok,
+            kind: 'sell',
+            token: low(e.args.token),
+            amount: e.args.amount,
+            got: e.args.got,
+            fee: e.args.fee,
+            gas: spent,
+            slot: Number(r.blockNumber),
+          };
       } catch {
         /* another event */
       }
@@ -237,7 +273,7 @@ function makeHands({
     tip = 1,
     feeMost,
     full = 0n,
-    before,
+    before = () => {},
     open = false,
   }) =>
     lane(`${id}|${w.address}`, async () => {
@@ -303,7 +339,12 @@ function makeHands({
       if (have < needs(units, g)) throw stop('fuel', { have, need: needs(units, g) });
       const fee = refund(units, g, have, full, feeMost);
       const data = I.encodeFunctionData('buy', [tuple(pick.way), amount, least, fee, deadline()]);
-      const s = await shoot(id, w, { to: pocket, data }, { units, g, before, open });
+      const s = await shoot(
+        id,
+        w,
+        { to: pocket, data },
+        { units, g, before: (h, r) => before(h, r, { back: pick.back }) /* how it is sold again, known even if we stop right here */, open }
+      );
       log('buy', id, token, s.hash, s.hidden ? 'hidden' : 'open');
       return { ...s, want: pick.got, loss, way: pick.way, back: pick.back };
     });
@@ -349,6 +390,6 @@ function makeHands({
       if (have <= keep * 2n) return null;
       return shoot(id, w, { to, data: '0x', value: have - keep }, { units, g, open: true });
     });
-  return { keyOf, look, balance, gas, buy, sell, wait, result, again, sweep, read, refund };
+  return { keyOf, look, balance, gas, buy, sell, wait, over, result, again, sweep, read, refund };
 }
 module.exports = { makeHands, told, QUIET, I };

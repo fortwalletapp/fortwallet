@@ -121,7 +121,7 @@
     $('#c-muted').hidden = !on;
     if (on)
       $('#c-muted').textContent =
-        `🛡️ Fort Guard muted you until ${new Date(mutedUntil).toLocaleString()} after several removed messages. You can still read the chat.`;
+        `🛡️ Fort Guard muted you until ${new Date(mutedUntil).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })} after several removed messages. You can still read the chat.`;
   }
 
   async function report(id, btn) {

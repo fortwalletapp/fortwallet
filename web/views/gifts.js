@@ -18,6 +18,7 @@ module.exports = ({ nt, has }) => {
         '/js/solana-lite.js',
         '/js/world/open.js',
         '/js/gifts.js',
+        ...(on.hunt ? ['/js/quests.js'] : []),
         ...(on.thanks ? ['/js/thankslib.js', '/js/thanks.js'] : []),
       ],
       body: `
@@ -68,7 +69,17 @@ ${
 `
     : ''
 }
-  <article class="card gf-day" id="gf-day" hidden>
+${
+  on.hunt
+    ? `  <article class="card qs" id="qs" hidden>
+    <h2>Three quests</h2>
+    <p class="muted">Each one counts once for each person. The tokens wait in a contract: when none is left, the quest is over.</p>
+    <p class="th-note" id="qs-op" hidden>First, one operation of $1 or more: swap, send or receive, with any token. It is seen here about a minute later.</p>
+    <ol class="qs-l" id="qs-l"></ol>
+  </article>
+`
+    : ''
+}  <article class="card gf-day" id="gf-day" hidden>
     <button type="button" class="gf-pic" id="gf-pic" aria-label="Open the chest of the day"><img src="/img/chest/rare.webp" alt="" width="860" height="676"></button>
     <div class="gf-say">
       <p class="gf-n" id="gf-n" translate="no">…</p>
@@ -131,6 +142,7 @@ ${
 ${
   on.hunt
     ? `    <li>The tokens wait in a contract on Robinhood Chain, filled by the team. Once a chest is open, what is in it can only go to your wallet. You have two days to take it: after that, it is hidden again.</li>
+    <li>The quests: each one counts once for a person, an X account, a Telegram account and an internet connection, for accounts that have done one operation of $1 or more. To know it, we keep a mark of these three, made with a secret: nobody can read from it whose it is. You have two weeks to take what you won, then you can ask for it again.</li>
     <li>You pay the network fee. 0.5% of the tokens go to Fort Wallet, counted by the contract.</li>
     <li>It is a gift, not an investment. The price of the token moves and can fall to zero. The team can change the amounts, or pause and stop these rewards: what you have already opened stays yours until its date.</li>
 `

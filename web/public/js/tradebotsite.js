@@ -26,12 +26,7 @@
       U.facts(c.querySelector('.tb-facts'), b.sum, b.open, b.opts);
     }
     real(r.real || []);
-    const s = $('#tb-sight');
-    const n = r.sight.small + r.sight.large;
-    if (n) {
-      s.replaceChildren(el('i'), raw('b', '', n.toLocaleString('en-US')), ' ', el('span', '', 'tokens looked at in the last 24 hours'));
-      s.hidden = false;
-    }
+    U.sight($('#tb-sight'), r.sight);
     const l = r.list
       .flatMap((b) => b.past.map((d) => ({ ...d, kind: b.kind })))
       .sort((a, b) => b.end - a.end)
@@ -78,13 +73,15 @@
             ' ',
             raw('b', '', x.name),
             ' ',
-            link(true, `${x.address.slice(0, 8)}…${x.address.slice(-6)}`, `${x.explorer}/address/${x.address}`),
+            ((at) => link(true, `${at.slice(0, 8)}…${at.slice(-6)}`, `${x.explorer}/${x.money ? 'account' : 'address'}/${at}`))(
+              x.money || x.address
+            ),
             ' '
           );
         const dl = el('dl', 'tb-facts');
         U.facts(dl, b.sum, b.list.length);
         const curve = el('div', 'tb-curve');
-        U.curve(curve, b.curve, b.put || b.worth);
+        U.curve(curve, b.curve, 0, b.put || b.worth);
         const at = (id) => {
           const s = el('span', 'tb-proofs');
           (b.proofs[id] || []).forEach((y, i) => {

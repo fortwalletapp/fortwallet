@@ -1408,7 +1408,7 @@
           ...(heldTokens.get(F.chainId) || []),
         ]); // its network has not answered yet: it is shown, and its amount follows
       if (ask && !touched) bestWay(sure);
-      else if (!touched && !want) {
+      else if (!touched && !want && !$('#amount').value /* an amount that is already written belongs to the coin that was shown */) {
         // open on the network, then the asset, where the user holds the most
         const richest = all.map((c) => [c.id, chainValue.get(c.id) || 0]).sort((x, y) => y[1] - x[1])[0];
         if (richest && richest[1] > 0) $('#network').value = String(richest[0]);

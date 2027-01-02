@@ -35,7 +35,7 @@
     s.setAttribute('aria-hidden', 'true');
     return s;
   };
-  const stateOf = (b) => (b.state === 'on' ? 'At work' : b.state === 'draft' ? 'Not open yet' : 'Resting');
+  const stateOf = (b) => (b.halted ? 'Stopped' : b.state === 'on' ? 'At work' : b.state === 'draft' ? 'Not open yet' : 'Resting');
 
   // ---------------- the settings: one line for each, in four groups ----------------
   /** key: [what it is, unit, what one should know about it]. '%', '$', 'h', '' */
@@ -48,7 +48,7 @@
     pick: [
       'Only among the best of the day',
       '%',
-      'Each token seen in 24 hours has a mark. 1% keeps one out of a hundred. 100% keeps them all.',
+      'A token gets its mark when it is first seen, then again six hours later. 1% keeps one out of a hundred. 100% keeps them all.',
     ],
     size: [
       'Average trade of the last five minutes, at least',
@@ -166,6 +166,24 @@
       ),
       ...(o.fell ? [p(`It buys after a fall of ${nice(o.fell)}% in a day.`)] : []),
       ...(o.size ? [p(`It buys where a trade is worth ${m(o.size)} on average.`)] : []),
+      ...(o.ageMax
+        ? [
+            p(
+              o.ageMax < 2
+                ? `It only buys tokens less than ${nice(o.ageMax * 60)} minutes old.`
+                : `It only buys tokens less than ${nice(o.ageMax)} hours old.`
+            ),
+          ]
+        : []),
+      ...(o.ageMin
+        ? [
+            p(
+              o.ageMin < 2
+                ? `It only buys tokens more than ${nice(o.ageMin * 60)} minutes old.`
+                : `It only buys tokens more than ${nice(o.ageMin)} hours old.`
+            ),
+          ]
+        : []),
       p(
         o.capMin && o.capMax
           ? `Worth ${m(o.capMin)} to ${m(o.capMax)}, with ${m(o.liqMin)} in the pool at least.`
@@ -568,7 +586,7 @@
     box.removeAttribute('aria-busy');
     box.replaceChildren(
       ...D.list.map((b) => {
-        const c = el('button', `tb-card${b.state === 'on' ? '' : ' is-rest'}`);
+        const c = el('button', `tb-card${b.state === 'on' && !b.halted ? '' : ' is-rest'}`);
         c.type = 'button';
         c.style.setProperty('--look', LOOKS[b.look % 8]);
         c.setAttribute('aria-pressed', String(!!now && now.id === b.id));
@@ -576,7 +594,7 @@
         const t = el('span', 'tb-card-t');
         t.append(raw('b', '', b.name), el('small', '', `${KIND[b.kind]}`));
         if (isReal(b)) t.append(el('small', 'tb-real-tag', 'real money'));
-        h.append(tile(b), t, el('small', `tb-state${b.state === 'on' ? ' is-on' : ''}`, stateOf(b)));
+        h.append(tile(b), t, el('small', `tb-state${b.state === 'on' && !b.halted ? ' is-on' : ''}`, stateOf(b)));
         const v = el('span', 'tb-card-v');
         v.append(raw('b', '', usd(b.worth)), raw('em', tone(b.pct), pct(b.pct)));
         const s = el('span', 'tb-card-s');
@@ -630,13 +648,7 @@
       /* the page lives without it */
     }
   }
-  function sight() {
-    const s = $('#tb-sight');
-    const n = D.sight.small + D.sight.large;
-    s.hidden = !n;
-    if (n)
-      s.replaceChildren(el('i'), raw('b', '', n.toLocaleString('en-US')), ' ', el('span', '', 'tokens looked at in the last 24 hours'));
-  }
+  const sight = () => U.sight($('#tb-sight'), D.sight);
   async function load() {
     try {
       D = await api('GET', '/api/bots');
@@ -668,6 +680,7 @@
     try {
       const r = await api('GET', `/api/bots/one/${id}`);
       now = r.bot;
+      wants = false;
       draw();
       cards();
       $('#tb-one').scrollIntoView({ block: 'start', behavior: 'auto' });
@@ -715,14 +728,15 @@
     );
     h.append(tile(b), t, btn('Close', 'btn-ghost btn-sm', close));
     if (b.state === 'draft' && Real && Real.on) {
-      box.replaceChildren(h, Real.opening(b, opened, null), gone(b));
+      wants = true;
+      /* the same for a pocket left half open */ box.replaceChildren(h, Real.opening(b, opened, null), gone(b));
       return;
     }
     const sum = el('div', 'card tb-c');
     const v = el('div', 'tb-big');
     v.append(raw('b', '', usd(b.worth)), raw('em', tone(b.pct), pct(b.pct)));
     const c = el('div', 'tb-curve');
-    U.curve(c, b.curve, b.put || b.worth);
+    U.curve(c, b.curve, isReal(b) ? 0 : b.put || b.worth, b.put || b.worth);
     const dl = el('dl', 'tb-facts');
     U.facts(dl, b.sum, b.open);
     const row = (k, x) => {
@@ -996,13 +1010,22 @@
   FW.every(async () => {
     if (!D) return;
     await load();
-    if (now && !edit && !wants && !document.querySelector('.tb-work:not(:empty)')) {
-      try {
-        now = (await api('GET', `/api/bots/one/${now.id}`)).bot;
-        draw();
-      } catch {
-        /* the next time */
-      }
+    const free = () => now && !edit && !document.querySelector('.tb-work:not(:empty)');
+    const at = now;
+    if (!free() || (wants && at.state !== 'draft')) return;
+    try {
+      const b = (await api('GET', `/api/bots/one/${at.id}`)).bot;
+      /* somebody fills a form: nothing is drawn again, except a pocket that was waited for and is there at last */ if (
+        now !== at ||
+        !free() ||
+        (wants && b.state === 'draft')
+      )
+        return;
+      now = b;
+      wants = false;
+      draw();
+    } catch {
+      /* the next time */
     }
   }, 6000);
   FW.every(() => {

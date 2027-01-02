@@ -206,6 +206,7 @@ function mountAlerts(
   const subject = site;
 
   // ---- Telegram: only with a bot of the site's own, whose token the owner puts in .env himself ----
+  let group = null;
   let botName = null;
   let offset = 0;
   const codes = new Map(); // one-time code -> { user, lang, exp }
@@ -227,8 +228,12 @@ function mountAlerts(
   async function telegram(updates) {
     for (const u of updates) {
       offset = Math.max(offset, u.update_id + 1);
-      const m = u.message;
-      if (!m || !m.chat || m.chat.type !== 'private' || typeof m.text !== 'string') continue;
+      const m = u.message || u.edited_message;
+      if (m && m.chat && m.chat.type !== 'private') {
+        if (group) await Promise.resolve(group(m)).catch(() => {});
+        continue;
+      }
+      /* the public group: lib/herald.js */ if (!u.message || !m || !m.chat || typeof m.text !== 'string') continue;
       const chat = String(m.chat.id);
       const [, code] = m.text.match(/^\/start ([A-Za-z0-9_-]{20,40})$/) || [];
       const c = code && codes.get(code);
@@ -253,7 +258,7 @@ function mountAlerts(
     for (;;) {
       try {
         if (!botName) botName = (await tg('getMe')).username;
-        await telegram(await tg('getUpdates', { offset, timeout: 25, allowed_updates: ['message'] }, 35_000));
+        await telegram(await tg('getUpdates', { offset, timeout: 25, allowed_updates: ['message', 'edited_message'] }, 35_000));
         wait = 1000;
       } catch {
         await new Promise((r) => {
@@ -469,6 +474,16 @@ function mountAlerts(
       botName = n;
     },
     codes,
+    /** what the public group needs of the bot: to ask Telegram, to hear what is written there, and who linked their account (the number of a private chat is the one of the person) */ tg: telegramToken
+      ? tg
+      : null,
+    onGroup: (f) => {
+      group = f;
+    },
+    telegramOf: (userId) => {
+      const l = q.tg.get(userId);
+      return l ? l.chat_id : null;
+    },
   };
 }
 module.exports = { mountAlerts, textOf, LINES };

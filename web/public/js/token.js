@@ -619,7 +619,7 @@
     if (!x) return;
     const l = [
       ['Market cap', big(x.cap)],
-      ['Liquidity', big(x.liq)],
+      ['Liquidity', x.dry ? '$0' : big(x.liq), x.dry ? 'is-down' : ''],
       ['Volume 24 h', big(x.vol.h24)],
       ...(o && o.count ? [['Holders', count(o.count)]] : []),
       ...(o && o.list.length > 2 ? [['The 10 largest hold', share(o.top), o.top > 0.5 ? 'is-down' : '']] : []),
@@ -633,6 +633,7 @@
         return d;
       })
     );
+    if (x.dry) facts();
   }
   // ---------------- who pushes: the purchases against the sales ----------------
   const WINS = [
@@ -776,6 +777,7 @@
       return b;
     };
     const D = t && t.dev;
+    if (st.head && st.head.dry) group('safety', null, [[null, el('b', '', 'Its market was emptied: nobody can sell'), 'is-down']]);
     if (D && D.a) {
       const l = [['Holds', part(D.holds), D.holds > 0.1 ? 'is-down' : D.holds > 0.05 ? 'is-warn' : '']];
       if (D.moves.length || D.whole) l.push(['Sold', part(D.sold), D.sold > 0 ? 'is-down' : 'is-up']);

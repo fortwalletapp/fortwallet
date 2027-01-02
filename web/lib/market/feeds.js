@@ -258,6 +258,7 @@ function makeFeeds({
     for (const w of (info && info.websites) || []) add('site', w.url);
     return out.slice(0, 4);
   }
+  /** dollars: a pool with less than this was emptied */ const DRY = 50;
   function headOf(id, address, pairs) {
     const mine = (Array.isArray(pairs) ? pairs : []).filter(
       (p) => p && p.chainId === NETS[id].ds && p.baseToken && norm(id, p.baseToken.address) === norm(id, address) && num(p.priceUsd) > 0
@@ -282,6 +283,9 @@ function makeFeeds({
       fdv: num(best.fdv),
       liq: all((p) => (p.liquidity || {}).usd),
       deep: liq(best) /* in its largest pool */,
+      dry: mine.every(
+        (p) => p.liquidity && Number.isFinite(Number(p.liquidity.usd)) && Number(p.liquidity.usd) < DRY
+      ) /* it was emptied: the price that is left means nothing */,
       vol: {
         m5: all((p) => (p.volume || {}).m5),
         h1: all((p) => (p.volume || {}).h1),

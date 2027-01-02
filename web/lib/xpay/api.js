@@ -150,6 +150,16 @@ function makeX({
       isId(id)
         ? (await call('GET', `/2/tweets/${id}`, { token, query: { 'tweet.fields': 'author_id,entities,note_tweet' } })).data || null
         : null,
+    /** What our own account wrote by itself, newest first ($0.005 for each new one): neither its answers, nor what it repeats */
+    async own(token, id, since) {
+      const j = await call('GET', `/2/users/${id}/tweets`, {
+        token,
+        query: { max_results: 5, exclude: 'replies,retweets', 'tweet.fields': 'created_at,note_tweet', since_id: since || undefined },
+      });
+      return (Array.isArray(j.data) ? j.data : [])
+        .filter((p) => p && isId(String(p.id)) && typeof p.text === 'string')
+        .map((p) => ({ id: String(p.id), text: String((p.note_tweet || {}).text || p.text) }));
+    },
     /** A picture (PNG) for our next post -> its number */
     async upload(token, png) {
       const d = (

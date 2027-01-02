@@ -43,8 +43,8 @@
           : `${Math.round(s / 86400)} d`;
   };
 
-  /** what it is worth, hour after hour: one line, and the sum that it began with */
-  function curve(box, list, put) {
+  /** one line, and the sum that it began with: what a bot is worth, hour after hour. With real money the line is what its trades won or lost, and begins at zero: big is then the money at stake, so that a cent is not drawn as a mountain */
+  function curve(box, list, put, big = put) {
     const W = 320;
     const H = 92;
     const svg = document.createElementNS(NS, 'svg');
@@ -60,7 +60,7 @@
     const v = l.map((x) => x[1]);
     const lo = Math.min(put, ...v);
     const hi = Math.max(put, ...v);
-    const pad = Math.max((hi - lo) * 0.14, put * 0.004);
+    const pad = Math.max((hi - lo) * 0.14, big * 0.004, 0.01);
     const t0 = l[0][0];
     const t1 = l[l.length - 1][0];
     const X = (t) => ((t - t0) / Math.max(1, t1 - t0)) * W;
@@ -117,6 +117,36 @@
     );
   }
 
+  /** how many tokens they looked at: today, and since the first one. s: what the site says (sight) */
+  function sight(box, s) {
+    if (!box || !s) return;
+    const day = s.small + s.large;
+    const all = s.ever || { n: 0 };
+    const one = (n, ...words) => {
+      const p = el('p');
+      p.append(raw('b', '', n.toLocaleString('en-US')), ...words);
+      return p;
+    };
+    const date = (t) =>
+      new Date(t).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'Europe/Paris' });
+    box.hidden = !(day || all.n);
+    box.replaceChildren(
+      ...(day ? [one(day, el('span', 'is-live', 'tokens looked at in the last 24 hours'))] : []),
+      ...(all.n
+        ? [
+            one(
+              Math.max(all.n, day),
+              (() => {
+                const w = el('span');
+                w.append(el('span', '', 'tokens looked at since'), ' ', raw('span', '', date(all.from)));
+                return w;
+              })()
+            ),
+          ]
+        : [])
+    );
+  }
+
   // ---------------- its words ----------------
   /** why it sold */ const OUT = {
     t1: 'its first target',
@@ -140,6 +170,8 @@
     fuel: 'no coin left for the network fee',
     pocket: 'its pocket is stopped',
     silent: 'the network does not answer',
+    moving: 'pump.fun is moving it to its pool: one moment',
+    pump: 'it is not traded at pump.fun any more: take it back and sell it yourself',
   };
   /** why it did not buy */ const NOT = {
     nets: 'not on my networks',
@@ -187,6 +219,8 @@
     fuel: 'no coin left for the network fee',
     silent: 'the network did not answer',
     late: 'the network did not take it',
+    pump: 'on Solana, a pocket only trades at pump.fun',
+    moving: 'pump.fun was moving it to its pool',
     failed: 'the network refused it',
     refused: 'the network refused it',
     TooLittle: 'its price ran away while I was buying',
@@ -218,6 +252,7 @@
           ...(OUT[m.why] ? [el('span', '', OUT[m.why])] : [])
         ),
       opts: () => put(el('span', '', 'You gave me new rules.')),
+      rules: () => put(el('span', '', 'Fort Wallet changed its starting rules, and I follow them: I only buy tokens that were just born.')),
       stop: () => put(el('span', '', 'I rest. I still sell what I have, by my rules.')),
       go: () => put(el('span', '', 'I am back to work.')),
     };
@@ -235,5 +270,5 @@
     a.href = `${inside ? '/app' : ''}/market/${x.net}/${x.a}`;
     return a;
   };
-  window.FWTraderUI = { el, raw, usd, pct, tone, ago, curve, facts, words, token, OUT, NOT, TROUBLE, NET, L };
+  window.FWTraderUI = { el, raw, usd, pct, tone, ago, curve, facts, sight, words, token, OUT, NOT, TROUBLE, NET, L };
 })();

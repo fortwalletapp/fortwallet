@@ -130,6 +130,25 @@
           })
         : [el('li', 'muted', 'Nothing yet. Your messages will appear here.')])
     );
+    // the ten last ones, and those that were never read: the form under them has to be found without a long way down
+    const all = [...$('#notes').children];
+    const late = all.filter((li, i) => i >= 10 && !(li.classList.contains('note-new') && i < 20));
+    if (late.length > 2) {
+      late.forEach((li) => {
+        li.hidden = true;
+      });
+      const more = el('button', 'btn btn-neutral btn-sm', 'Older');
+      more.type = 'button';
+      more.addEventListener('click', () => {
+        late.forEach((li) => {
+          li.hidden = false;
+        });
+        row.remove();
+      });
+      const row = el('li', '');
+      row.append(more);
+      $('#notes').append(row);
+    }
     if (r.unread) {
       await api('POST', '/api/notices/read', {});
       $('#bell-n').hidden = true;

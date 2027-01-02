@@ -27,7 +27,7 @@
     `${n < 0 ? '−' : sign ? '+' : ''}$${Math.abs(n).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
   const pct = (n, sign) => `${n < 0 ? '−' : sign ? '+' : ''}${Math.abs(n).toFixed(2)}%`;
   const price = (p) =>
-    `$${p >= 1 ? p.toLocaleString('en-US', { maximumFractionDigits: 4 }) : p.toPrecision(4).replace(/e-(\d+)$/, 'e-$1')}`;
+    p >= 1 ? `$${p.toLocaleString('en-US', { maximumFractionDigits: 4 })}` : window.FW.price(p); /* however small: never 1.6e-7 */
   const link = (href, text, cls = '') => {
     const a = raw('a', cls, text);
     a.href = href;

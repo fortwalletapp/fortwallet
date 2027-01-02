@@ -32,7 +32,7 @@ shows balances, prices     <-- answers ---   reads, compares, keeps in cache  <-
 | The token locker | `evm/src/FortLock.sol`, `web/public/js/locklib.js`, `web/lib/locks.js` |
 | The launch of a token | `evm/src/FortLaunch.sol`, `evm/src/FortFair.sol`, `web/lib/launch.js`, `web/lib/fair.js` |
 | The agents | `evm/src/FortAgent.sol`, `web/lib/agents/`, `web/public/js/agentlib.js` |
-| The token bots | `evm/src/FortTrader.sol`, `web/lib/tradebots/`; their rules are in `web/public/js/tradebotlib.js` |
+| The token bots | `evm/src/FortTrader.sol`, `solana/trader/`, `web/lib/tradebots/`; their rules are in `web/public/js/tradebotlib.js` |
 | Fort Perps and its bots | `web/public/js/perps.js`, `web/lib/perps/`; what the bots decide is in `web/public/js/botlib.js` |
 | The private messages | `web/public/js/whisperlib.js`, `web/lib/whispers.js` |
 | The check of a token, the first wallets of a token | `web/lib/analysis.js`, `web/lib/market/bundle.js` |

@@ -259,7 +259,12 @@ const askBox = () => `<div class="as" id="as">
 /** who we are, for the search engines (schema.org): the name that they show above the site, and our only accounts elsewhere. Another wallet has almost the same name: they have to tell us apart */
 const WHO = () => {
   const U = 'https://www.fortwallet.app/';
-  const same = ['https://x.com/fortwalletapp', ...(source() ? [source()] : []), ...EXT.map(([, url]) => url).filter(Boolean)];
+  const same = [
+    'https://x.com/fortwalletapp',
+    ...(source() ? [source()] : []),
+    ...(group() ? [group()] : []),
+    ...EXT.map(([, url]) => url).filter(Boolean),
+  ];
   return `<script type="application/ld+json">${JSON.stringify({
     '@context': 'https://schema.org',
     '@graph': [
@@ -374,6 +379,7 @@ ${area === 'app' ? '' : `<p class="embed-only embed-lang">${langMenu(lang)}</p>`
     <div>
       <a class="brand" href="/"><img src="/img/logo.svg" alt="" width="28" height="28"><span>Fort Wallet</span></a>
       <p class="muted small">A self-custody crypto vault. Your keys are created and kept on your device.</p>
+      ${footMarks()}
     </div>
     ${NAV.site(has())
       .map(
@@ -464,6 +470,23 @@ const source = () =>
       .trim()
       .replace(/\/+$/, '')
   ) || [''])[0];
+/** our public group on Telegram, once it is there: TELEGRAM_GROUP=@name in web/.env */ const group = () => {
+  const m = /^@([A-Za-z]\w{4,31})$/.exec(String(process.env.TELEGRAM_GROUP || '').trim());
+  return m ? `https://t.me/${m[1]}` : '';
+};
+/** where people find us, each with its own mark: [mark, name, what one does there, link]. What is not there yet does not show */ const spots =
+  () => [
+    ...(source() ? [['github', 'GitHub', 'Read our code', source()]] : []),
+    ...(group() ? [['telegram', 'Telegram', 'Join our group', group()]] : []),
+  ];
+const openRow = () => {
+  const l = spots();
+  return l.length
+    ? `<div class="hero-open">${l.map(([k, n, t, u]) => `<a href="${u}" target="_blank" rel="noopener noreferrer" data-open="${k}"><img src="${v(`/img/links/${k}.svg`)}" width="28" height="28" alt=""><span><strong translate="no">${n}</strong><small>${t}</small></span></a>`).join('')}</div>`
+    : '';
+};
+const footMarks = () =>
+  `<p class="foot-marks">${[...spots(), ['x', 'X', 'Follow us', 'https://x.com/fortwalletapp']].map(([k, n, , u]) => `<a href="${u}" target="_blank" rel="noopener noreferrer" aria-label="${n}" translate="no"><img src="${v(`/img/links/${k}.svg`)}" width="20" height="20" alt="" loading="lazy"></a>`).join('')}</p>`;
 const EDGE_STORE_URL = 'https://microsoftedge.microsoft.com/addons/detail/fort-wallet/fiekojmpjdeaopllobmbjjfojehjkjmd';
 const storeUrl = (v) => (/^https:\/\/[^\s"'<>]+$/.test(v || '') ? v : '');
 const EXT = [
@@ -984,8 +1007,9 @@ const townTile = () =>
       '</span></a>'
     : '';
 let botsPast = () => null;
-/* what the token bots learned on (lib/tradebots/past.js), told by the server */ let botsRealNow = () => false;
-/* may they trade with real money here? (lib/tradebots/real.js) */ let chestsLeft = () => null;
+/* what the token bots learned on (lib/tradebots/past.js), told by the server */ let botsRealNow = () => null;
+/* the networks where they may trade with real money here (lib/tradebots/real.js) */ let botsSeenNow = () => null;
+/* how many tokens they looked at */ let chestsLeft = () => null;
 /* how many chests wait in the town (lib/hunt.js), told by the server */ const chestsSay = () => {
   const t = chestsLeft();
   return t && t.n ? `${nt(`${t.n} / ${t.of}`)} <span>chests of $FORT are still hidden</span>` : '';
@@ -1179,6 +1203,7 @@ P.home = (user) => ({
         <a class="btn btn-neutral" href="/login" id="hero-login">Log in</a>
         ${worldOn() ? '<a class="btn btn-ghost" href="/world">Visit Fort City</a>' : ''}
       </div>
+      ${openRow()}
       ${askOn() ? '<form class="as-bar" id="as-bar"><label class="sr-only" for="as-first">Ask anything about Fort Wallet</label><input id="as-first" type="text" maxlength="500" autocomplete="off" placeholder="Ask anything about Fort Wallet"><button type="submit">Ask now</button></form>' : ''}
     </div>
     ${starsHome(user)}
@@ -1882,6 +1907,12 @@ const faqPerps = () => [
     'No. To trade with real money while you sleep, the bot needs a key. You allow it with one signature on Hyperliquid. This key is made and kept on our server, locked. It can open and close positions on your Hyperliquid account, and Hyperliquid never lets it withdraw your money or send it. If somebody stole it, they could make bad trades with what you left there: leave only what you can afford to lose. The permission ends after 180 days, and you can take it back at any time. The keys of your wallet stay on your device, as always.',
   ],
 ];
+/** the three quests (lib/quests.js) */ const questOn = () =>
+  huntOn() && process.env.QUESTS !== '0' && !!(source() || process.env.TELEGRAM_GROUP);
+const faqQuest = [
+  'What are the quests?',
+  'Three things to do once, on the page Claim, each with a gift in $FORT: look at our contracts in the public code, join our group on Telegram, link your X account. They are for accounts that have done one operation of $1 or more. To follow us on X is not one of them: it is your choice, and nothing is given for it. The tokens wait in a contract. When none is left, the quests are over.',
+];
 const faqHunt = [
   [
     'What are the chests of Fort City?',
@@ -2005,6 +2036,14 @@ const faqBots = () => [
         ],
       ]
     : []),
+  ...((botsRealNow() || []).includes(501)
+    ? [
+        [
+          'Which tokens does a bot buy on Solana?',
+          'With pretend money, it looks at all of them. With real money, it only trades the tokens of pump.fun: on their own curve, then in the pool that pump.fun opens for them. Both addresses are checked by our program, so nobody can lead a pocket to a false pool.',
+        ],
+      ]
+    : []),
   [
     'Do the token bots earn money?',
     'Nobody can promise it. Most small tokens end near zero, and about half of the trades of our small ones lose. Their rules were chosen on the past, which flatters them. Look at their record, try yours with pretend money for some weeks, and never put in what you cannot lose.',
@@ -2090,6 +2129,7 @@ const questions = () => [
   ...(perpsOn() ? faqPerps() : []),
   ...(huntOn() && worldOn() ? [faqHunt[0]] : []),
   ...(huntOn() ? [faqHunt[1]] : []),
+  ...(questOn() ? [faqQuest] : []),
   ...(thanksOn() ? faqThanks : []),
   ...(worldOn() ? faqTalk : []),
   faqBadge,
@@ -2160,7 +2200,7 @@ ${claimOn() ? '<p>A pocket to claim from is the same kind of contract, for whoev
         ? `  <h2>${no()}. Token bots (test version)</h2><p>A token bot is a program that follows the settings that you chose. It is not advice, and we do not manage money for anybody: you decide what it looks for, how much it can use and when it stops, and you answer for what it does. With pretend money, nothing is bought. The prices, the costs and the delays are close to the real ones, and can differ from them. What a bot won in the past, ours included, says nothing of what it will do.</p>${
             botsRealNow()
               ? `
-<p>With real money, a bot works from a smart contract that you open and fill yourself. Its program runs on our server with a small wallet of its own, and can trade with what is in this contract, within the limits that you signed. You can lose all that you put there, in a very short time. Tokens can become impossible to sell, a pool can be emptied in one second, a network or our server can stop, and a stop order can be executed far from its price or never. Somebody who broke into our server could lose, in bad trades, what the contract holds in tokens and what your limits allow in a day, until you stop the bot. The contract is new: it was tested and reviewed by an AI, not by an independent company. You can stop the bot and take everything back at any moment, without us. Each purchase and each sale gives 0.5% to Fort Wallet, and no trade can be cancelled or refunded. We can hold back the purchases of every bot, at any time. Automatic trading may be limited or forbidden where you live: you must check that you have the right to use it.</p>`
+<p>With real money, a bot works from a smart contract that you open and fill yourself. Its program runs on our server with a small wallet of its own, and can trade with what is in this contract, within the limits that you signed. You can lose all that you put there, in a very short time. Tokens can become impossible to sell, a pool can be emptied in one second, a network or our server can stop, and a stop order can be executed far from its price or never. Somebody who broke into our server could lose, in bad trades, what the contract holds in tokens and what your limits allow in a day, until you stop the bot. The contract is new: it was tested and reviewed by an AI, not by an independent company. You can stop the bot and take everything back at any moment, without us. Each purchase and each sale gives 0.5% to Fort Wallet, and no trade can be cancelled or refunded.${(botsRealNow() || []).includes(501) ? ' On Solana, a bot only trades at pump.fun, which belongs to other people and can change its own programs at any time: trading can then stop, and you can still take everything back.' : ''} We can hold back the purchases of every bot, at any time. Automatic trading may be limited or forbidden where you live: you must check that you have the right to use it.</p>`
               : ''
           }
 `
@@ -2210,7 +2250,7 @@ ${
         : ''
     }${
       huntOn()
-        ? `  <h2>${no()}. Chests, reward of the day and badges</h2><p>These are gifts of the team. Nothing has to be bought or paid to look for a chest, and what you receive is not a salary, an interest or a return on anything. The tokens wait in a smart contract. Each chest and each reward goes to the first who opens it, for one person and one internet connection a day, while there are some left. The team decides how many there are and what is in them, and can change, pause or stop them at any time. What you have opened stays yours until its date. After that, it is hidden again.</p>
+        ? `  <h2>${no()}. Chests, reward of the day and badges</h2><p>These are gifts of the team. Nothing has to be bought or paid to look for a chest, and what you receive is not a salary, an interest or a return on anything. The tokens wait in a smart contract. Each chest and each reward goes to the first who opens it, for one person and one internet connection a day, while there are some left. The team decides how many there are and what is in them, and can change, pause or stop them at any time. What you have opened stays yours until its date. After that, it is hidden again.</p>${questOn() ? '<p>The quests are gifts too. Each one counts once for a person, an X account, a Telegram account and an internet connection. We never ask you to follow, like, repost or star anything, and we pay nobody for what they say of us. The team can change, pause or stop the quests at any time.</p>' : ''}
   <p>Some of the chests are kept for accounts that have already done one operation of $1 or more. This money stays yours: nothing of it goes to the team, apart from the fee that Fort Wallet takes on a swap.</p>
   <p>You may not use a program that looks for the chests in your place, several accounts, or operations made between people who agreed on them, to receive more than your part. We can leave out an account that does. Do not make an operation that you would not have made without this reward: the fees of the network and of the exchange can cost more than what you receive. The price of the token moves and can fall to zero. You answer for your taxes, and you may not take part where the law of your country forbids it.</p>
   <p>A badge says how active you are in Fort Wallet. It is not money and cannot be sold. It gives no right to a reward: the team can offer one to some members, chooses to whom and when, and promises nothing.</p>
@@ -2358,7 +2398,7 @@ ${
   }${
     huntOn()
       ? `    <li>The chests of Fort City and the chest of the day: what you opened, the day, the operation that opened the chest of the day, and the wallet that receives the tokens, which is public on the blockchain. Your internet connection is kept with it for two days, to give one a day for each connection, then erased. Where you ride in the town stays in memory for a few seconds and is written nowhere.</li>
-`
+${questOn() ? '    <li>The quests: which ones you did, and the wallet that receives the tokens. So that each one counts once, a mark of your X account, of your Telegram account and of your internet connection, made with a secret: nobody can read in it whose it is. In our public group on Telegram, our bot reads each message once to take scams away, and keeps nothing of it.</li>\n' : ''}`
       : ''
   }${
     thanksOn()
@@ -4693,6 +4733,7 @@ const TBOTS = require('./tradebots')({
   esc,
   past: () => botsPast(),
   real: () => botsRealNow(),
+  seen: () => botsSeenNow(),
   usd: botUsd,
   ours: () => (Coin.live() ? 1 : 0),
 });
@@ -5272,6 +5313,7 @@ function facts() {
     on.earn ? 'The sharing of our swap fees with the people who invite others is open.' : '',
     `Browser extension: ${EXT.map(([n, url]) => `${n}: ${url || 'not published yet'}`).join('; ')}.`,
     source() ? `The code that anyone can read: ${source()}` : '',
+    group() ? `Our public group on Telegram, the only one: ${group()}` : '',
     'To write to us: fortwalletapp@gmail.com. On X: @fortwalletapp. There is no phone number, and nobody from Fort Wallet writes first to ask for something.',
   ].filter(Boolean);
 }
@@ -5313,6 +5355,9 @@ module.exports = {
   },
   botsReal: (f) => {
     botsRealNow = f;
+  },
+  botsSeen: (f) => {
+    botsSeenNow = f;
   },
   sale: (f) => {
     saleNow = f;

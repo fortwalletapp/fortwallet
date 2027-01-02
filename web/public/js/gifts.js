@@ -31,6 +31,7 @@
       setTimeout(ok, ms);
     });
   const same = (a, b) => String(a || '').toLowerCase() === String(b || '').toLowerCase();
+  const FROM = (p) => (p.kind === 'day' ? 'Chest of the day' : p.kind.startsWith('q-') ? 'A quest' : 'Found in Fort City');
   let v = null;
   let busy = false;
   const worth = (r, p) => (v && v.usd ? (Number(r) / 10 ** p.decimals) * v.usd : 0);
@@ -168,9 +169,7 @@
           el(
             'span',
             'small muted',
-            p.state === 'sent'
-              ? 'On its way to your wallet…'
-              : `${p.kind === 'day' ? 'Chest of the day' : 'Found in Fort City'}, to take before ${day(p.until * 1000)}, ${hour(p.until * 1000)}`
+            p.state === 'sent' ? 'On its way to your wallet…' : `${FROM(p)}, to take before ${day(p.until * 1000)}, ${hour(p.until * 1000)}`
           )
         );
         if (w >= 0.01) d.append(' ', raw('span', 'small muted', `(${usd(w)})`));
@@ -202,10 +201,7 @@
       ...l.slice(0, 40).map((p) => {
         const li = el('li');
         const d = el('div');
-        d.append(
-          raw('strong', '', said(p.net, p)),
-          el('p', 'small muted', `${p.kind === 'day' ? 'Chest of the day' : 'Found in Fort City'}, ${day(p.doneAt || p.at)}`)
-        );
+        d.append(raw('strong', '', said(p.net, p)), el('p', 'small muted', `${FROM(p)}, ${day(p.doneAt || p.at)}`));
         li.append(d);
         if (p.hash && p.explorer) {
           const a = el('a', 'btn btn-ghost btn-sm', 'See it');
@@ -414,6 +410,7 @@
   $('#gf-open').addEventListener('click', openDay);
   $('#gf-pic').addEventListener('click', openDay);
 
+  document.addEventListener('fw-gift', () => load()); /* a quest was done, just below (js/quests.js) */
   (async () => {
     await load();
     if (!v) return;

@@ -48,6 +48,9 @@ function sums(pairs) {
     buys: all((p) => ((p.txns || {}).h24 || {}).buys),
     sells: all((p) => ((p.txns || {}).h24 || {}).sells),
     pools: pairs.length,
+    dry: pairs.every(
+      (p) => p.liquidity && Number.isFinite(Number(p.liquidity.usd)) && Number(p.liquidity.usd) < 50
+    ) /* somebody emptied them all: the price that is left says anything */,
     pair: String(deep.pairAddress || ''),
     pairs: pairs.map((p) => String(p.pairAddress || '')).slice(0, 40),
     dex: clean(deep.dexId, 24),
@@ -184,6 +187,9 @@ function makeTokenCheck({
       else if (m.liq === null) {
         notes.push(['no-market']);
         up('danger');
+      } else if (m.more && m.more.dry) {
+        notes.push(['emptied']);
+        up('danger');
       } else if (m.liq < 10_000) {
         notes.push(['thin', Math.round(m.liq)]);
         up(m.liq < 1000 ? 'danger' : 'warn');
@@ -239,12 +245,18 @@ function mountTokenCheck(
   { fail, limiter, tokens, analysis = null, place, locked = async () => null /* what is locked of this token: lib/locks.js */ }
 ) {
   const mine = limiter(30, 10 * MIN);
+  const theirs = limiter(
+    200,
+    10 * MIN
+  ); /* whoever is logged in has a count of their own: each page of Fort Trade asks for a mark, and a whole telephone company can share one address */
   app.post('/api/check', async (req, res) => {
     const [a] = tokens.find(String((req.body || {}).address || '').slice(0, 400));
     if (!a) return fail(res, 400, 'Paste the contract address of the token, or a link that holds it.');
-    const who = place(req);
-    if (!mine.check(who)) return fail(res, 429, 'Too many checks. Wait a few minutes.');
-    mine.hit(who);
+    const me = req.account || req.user;
+    const lim = me ? theirs : mine;
+    const who = me ? `u${me.id}` : place(req);
+    if (!lim.check(who)) return fail(res, 429, 'Too many checks. Wait a few minutes.');
+    lim.hit(who);
     res.set('Cache-Control', 'no-store');
     if (analysis) {
       const f = await analysis.analyse(a).catch(() => null);

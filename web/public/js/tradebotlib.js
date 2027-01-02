@@ -1,7 +1,7 @@
 'use strict';
 // The token bots: what one can ask of them, what they buy, when they sell, and what a trade really costs. No network, no clock and no state here: the page (which shows the settings and plays them on
 // the past), the server (which runs the bots, lib/tradebots) and the tests share this file, so that a bot does what its page says.
-//   - Three kinds. "careful": large and old tokens only, bought after a fall. "balanced": the best 1 % of the small tokens of the day. "bold": the best 2 %, with less money in their pools. Each one starts with settings that
+//   - Three kinds. "careful": large and old tokens only, bought after a fall. "balanced": the best 2 % of the small tokens that were just born. "bold": the best 5 %, with a little less money in their pools. Each one starts with settings that
 //     its owner changes as they like, within bounds checked here for the page and for the server.
 //   - What is not known is never taken for good news: a careful bot refuses, the others refuse when it is about being able to sell.
 //   - A trade of the past or of a test costs what a real one costs: it moves the price of its pool, the pool and Fort Wallet take their part, the network too, and it is made at the price that comes after
@@ -27,7 +27,9 @@
   /** key: [group, kind of number, the least, the most, careful, balanced, bold]. usd, pct (percent), int, h (hours), x (times), yes. Zero means "no limit" where the group of `NONE` says so.
    *  Where the three first values come from: 50,194 looks at 30,705 small tokens of Solana and Robinhood Chain from 27 November 2026 to 1 January 2027, each one followed for an hour, and 200 days of hourly
    *  prices of 50 large tokens (tools/tradebots). What was seen there, every cost paid: a token bought at random loses 10 %. A model that learns on many looks does no better from one week to the next
-   *  than one simple look: how large the purchases are, without a crowd of tiny ones. It lives fifteen minutes. A stop close to the price sells just before the price comes back: it is wide, and is there
+   *  than one simple look: how large the purchases are, without a crowd of tiny ones. It lives fifteen minutes. And it was seen on newborns: three tokens out of four had less than thirteen minutes when they
+   *  were looked at. In their first night (2 January 2027) the bots met old ones in the lists of the day, bought them, and lost what the trades cost: so the small kinds only take a token in its first half
+   *  hour, with $23K or $25K in its pool (between $15K and $23K, that past made nothing). A stop close to the price sells just before the price comes back: it is wide, and is there
    *  for the worst only. The holders, the ten largest wallets, the links: asking for them changed nothing or did harm, so nothing is asked at first. The large ones pay when they are bought after a fall
    *  of a day, not when they rise, and sold within three days. All of it is the past of a few months, chosen on that same past: see web/lib/tradebots/past.js for what it says today */
   const ASK = {
@@ -36,15 +38,15 @@
     day: ['money', 'usd', 0, 50000, 300, 500, 400],
     loss: ['money', 'usd', 0, 50000, 150, 150, 120],
     again: ['money', 'h', 0, 720, 24, 12, 12],
-    pick: ['what', 'pct', 0.1, 100, 30, 1, 2],
+    pick: ['what', 'pct', 0.1, 100, 30, 2, 5],
     size: ['what', 'usd', 0, 100000, 0, 100, 100],
     fell: ['what', 'pct', 0, 95, 12, 0, 0],
     capMin: ['what', 'usd', 0, 1e11, 20e6, 20e3, 20e3],
     capMax: ['what', 'usd', 0, 1e11, 0, 3e6, 3e6],
-    liqMin: ['what', 'usd', 1000, 1e9, 600e3, 15e3, 10e3],
+    liqMin: ['what', 'usd', 1000, 1e9, 600e3, 25e3, 23e3],
     volMin: ['what', 'usd', 0, 1e10, 250e3, 0, 0],
     ageMin: ['what', 'h', 0, 87600, 720, 0, 0],
-    ageMax: ['what', 'h', 0, 87600, 0, 0, 0],
+    ageMax: ['what', 'h', 0, 87600, 0, 0.5, 0.5],
     holders: ['what', 'int', 0, 1e7, 1000, 0, 0],
     top10: ['what', 'pct', 0, 100, 0, 0, 0],
     dev: ['what', 'pct', 0, 100, 0, 0, 0],
